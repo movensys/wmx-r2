@@ -169,11 +169,11 @@ public:
   CallbackReturn on_deactivate(const rclcpp_lifecycle::State & previous_state) override;
 
 private:
-  std::string jointTrajectoryTopic_;
+  std::string jointPositionTopic_;
   double publishPeriod_ = 0.0;
-  rclcpp::Subscription<trajectory_msgs::msg::JointTrajectory>::SharedPtr jointTrajectorySub_;
+  rclcpp::Subscription<trajectory_msgs::msg::JointTrajectory>::SharedPtr jointPositionSub_;
 
-  void jointTrajectoryCallback(const trajectory_msgs::msg::JointTrajectory::SharedPtr msg);
+  void jointPositionCallback(const trajectory_msgs::msg::JointTrajectory::SharedPtr msg);
 };
 
 class DynamicTrajectoryController : public JointPositionStreamer
@@ -195,7 +195,7 @@ private:
     bool hasVelocity = false;
   };
 
-  std::string jointTrajectoryTopic_;
+  std::string jointPositionTopic_;
   double slicePeriod_ = 0.01;
   double maxStampOffset_ = 1.0;
 
@@ -204,10 +204,10 @@ private:
   double tau_ = 0.0;
   bool running_ = false;
 
-  rclcpp::Subscription<trajectory_msgs::msg::JointTrajectory>::SharedPtr jointTrajectorySub_;
+  rclcpp::Subscription<trajectory_msgs::msg::JointTrajectory>::SharedPtr jointPositionSub_;
   rclcpp::TimerBase::SharedPtr sliceTimer_;
 
-  void jointTrajectoryCallback(const trajectory_msgs::msg::JointTrajectory::SharedPtr msg);
+  void jointPositionCallback(const trajectory_msgs::msg::JointTrajectory::SharedPtr msg);
   void sliceCallback();
   JointSample sampleAt(double t);
   void clearTrajectory();

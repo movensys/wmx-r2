@@ -935,14 +935,14 @@ JointPositionController::JointPositionController()
     "joint_position_controller", "joint_position_controller",
     {"/moveit2_trajectory/execution_active", "/dynamic_trajectory_controller/stream_active"})
 {
-  jointTrajectoryTopic_ = this->declare_parameter<std::string>(
-    "joint_trajectory_topic", "/joint_trajectory_topic/no_param");
+  jointPositionTopic_ = this->declare_parameter<std::string>(
+    "joint_position_topic", "/joint_position_topic/no_param");
   publishPeriod_ = this->declare_parameter<double>("publish_period", 0.025);
   if (!std::isfinite(publishPeriod_) || publishPeriod_ <= 0.0) {
     RCLCPP_WARN(this->get_logger(), "publish_period %f invalid, using 0.025", publishPeriod_);
     publishPeriod_ = 0.025;
   }
-  RCLCPP_INFO(this->get_logger(), "joint_trajectory_topic: %s", jointTrajectoryTopic_.c_str());
+  RCLCPP_INFO(this->get_logger(), "joint_position_topic: %s", jointPositionTopic_.c_str());
   RCLCPP_INFO(this->get_logger(), "publish_period: %f", publishPeriod_);
 }
 
@@ -953,20 +953,20 @@ JointPositionController::CallbackReturn JointPositionController::on_activate(
   if (ret != CallbackReturn::SUCCESS) {
     return ret;
   }
-  jointTrajectorySub_ = this->create_subscription<trajectory_msgs::msg::JointTrajectory>(
-    jointTrajectoryTopic_, 10,
-    std::bind(&JointPositionController::jointTrajectoryCallback, this, _1));
+  jointPositionSub_ = this->create_subscription<trajectory_msgs::msg::JointTrajectory>(
+    jointPositionTopic_, 10,
+    std::bind(&JointPositionController::jointPositionCallback, this, _1));
   return CallbackReturn::SUCCESS;
 }
 
 JointPositionController::CallbackReturn JointPositionController::on_deactivate(
   const rclcpp_lifecycle::State & previous_state)
 {
-  jointTrajectorySub_.reset();
+  jointPositionSub_.reset();
   return JointPositionStreamer::on_deactivate(previous_state);
 }
 
-void JointPositionController::jointTrajectoryCallback(
+void JointPositionController::jointPositionCallback(
   const trajectory_msgs::msg::JointTrajectory::SharedPtr msg)
 {
   if (msg->points.empty() || blocked()) {
@@ -992,8 +992,8 @@ DynamicTrajectoryController::DynamicTrajectoryController()
     "dynamic_trajectory_controller", "dynamic_trajectory_controller",
     {"/moveit2_trajectory/execution_active", "/joint_position_controller/stream_active"})
 {
-  jointTrajectoryTopic_ = this->declare_parameter<std::string>(
-    "joint_trajectory_topic", "/joint_trajectory_topic/no_param");
+  jointPositionTopic_ = this->declare_parameter<std::string>(
+    "joint_position_topic", "/joint_position_topic/no_param");
   slicePeriod_ = this->declare_parameter<double>("slice_period", 0.01);
   if (!std::isfinite(slicePeriod_) || slicePeriod_ <= 0.0) {
     RCLCPP_WARN(this->get_logger(), "slice_period %f invalid, using 0.01", slicePeriod_);
@@ -1004,7 +1004,7 @@ DynamicTrajectoryController::DynamicTrajectoryController()
     RCLCPP_WARN(this->get_logger(), "max_stamp_offset %f invalid, using 1.0", maxStampOffset_);
     maxStampOffset_ = 1.0;
   }
-  RCLCPP_INFO(this->get_logger(), "joint_trajectory_topic: %s", jointTrajectoryTopic_.c_str());
+  RCLCPP_INFO(this->get_logger(), "joint_position_topic: %s", jointPositionTopic_.c_str());
   RCLCPP_INFO(this->get_logger(), "slice_period: %f", slicePeriod_);
   RCLCPP_INFO(this->get_logger(), "max_stamp_offset: %f", maxStampOffset_);
 }
@@ -1016,9 +1016,9 @@ DynamicTrajectoryController::CallbackReturn DynamicTrajectoryController::on_acti
   if (ret != CallbackReturn::SUCCESS) {
     return ret;
   }
-  jointTrajectorySub_ = this->create_subscription<trajectory_msgs::msg::JointTrajectory>(
-    jointTrajectoryTopic_, 10,
-    std::bind(&DynamicTrajectoryController::jointTrajectoryCallback, this, _1));
+  jointPositionSub_ = this->create_subscription<trajectory_msgs::msg::JointTrajectory>(
+    jointPositionTopic_, 10,
+    std::bind(&DynamicTrajectoryController::jointPositionCallback, this, _1));
   sliceTimer_ = this->create_wall_timer(
     std::chrono::duration_cast<std::chrono::nanoseconds>(
       std::chrono::duration<double>(slicePeriod_)),
@@ -1030,7 +1030,7 @@ DynamicTrajectoryController::CallbackReturn DynamicTrajectoryController::on_deac
   const rclcpp_lifecycle::State & previous_state)
 {
   sliceTimer_.reset();
-  jointTrajectorySub_.reset();
+  jointPositionSub_.reset();
   const auto ret = JointPositionStreamer::on_deactivate(previous_state);
   clearTrajectory();
   return ret;
@@ -1041,7 +1041,7 @@ void DynamicTrajectoryController::onStreamStopped(const char *)
   clearTrajectory();
 }
 
-void DynamicTrajectoryController::jointTrajectoryCallback(
+void DynamicTrajectoryController::jointPositionCallback(
   const trajectory_msgs::msg::JointTrajectory::SharedPtr msg)
 {
   if (msg->points.empty() || blocked()) {
@@ -1077,8 +1077,6 @@ void DynamicTrajectoryController::jointTrajectoryCallback(
     if (std::fabs(offset) <= maxStampOffset_) {
       tau0 = offset + leadTime_;
     } else {
-      // Publisher on another clock (one side with use_sim_time, the other without): the
-      // offset is meaningless and would skip the whole trajectory or freeze at its start.
       RCLCPP_WARN_THROTTLE(
         this->get_logger(), *this->get_clock(), 2000,
         "header.stamp is %.3f s from this node's clock (use_sim_time mismatch with the "

@@ -125,7 +125,7 @@ sizes the WMX spline buffer allocated at `configure` (channel `kSplineChannel` =
 |---|---|---|---|---|
 | `joint_axes` | int[] | `[]` | – | WMX3 axis index per joint. |
 | `joint_name` | string[] | `[j1..j6]` | – | Name→axis map for the incoming `joint_names`; pairs positionally with `joint_axes`. An unknown name or a joint count mismatch drops the message (throttled warn). |
-| `joint_trajectory_topic` | string | `/joint_trajectory_topic/no_param` | – | Streamed trajectory input from MoveIt Servo (e.g. `/movensys_manipulator_arm_controller/joint_trajectory`). |
+| `joint_position_topic` | string | `/joint_position_topic/no_param` | – | Streamed trajectory input from MoveIt Servo (e.g. `/movensys_manipulator_arm_controller/joint_trajectory`). |
 | `buffer_cycles` | int | `2048` | commands | `OpenCyclicBuffer` capacity. |
 | `cycle_time` | double | `0.001` | s | Engine cycle. Used only when the engine does not report one; a mismatch with the engine warns and the engine's value wins. |
 | `sample_cycles` | int | `1` | engine cycles | `intervalCycles` of each queued command. |
@@ -152,7 +152,7 @@ stream directly; there is no topic between the stages.
   that segment's end: position linear between waypoints, velocity interpolated from the
   waypoints (or the segment slope if they carry none). Trajectory time advances by the
   time actually queued, so the planned timing is kept.
-- **Input.** `joint_trajectory_topic` only (what the cuRobo demo publishes at 20 Hz). Each
+- **Input.** `joint_position_topic` only (what the cuRobo demo publishes at 20 Hz). Each
   message is a replan.
 - **Replacement.** A new trajectory replaces the current one at the next slice. It starts from the last **commanded** state; waypoints at
   `time_from_start <= 1 sample` are dropped (a planner usually repeats the current state as
@@ -168,7 +168,7 @@ Takes every JPC parameter above except `publish_period`, plus:
 
 | Parameter | Type | Default | Unit | Description |
 |---|---|---|---|---|
-| `joint_trajectory_topic` | string | `/joint_trajectory_topic/no_param` | – | cuRobo trajectory topic. Shipped configs: `/dynamic_trajectory_controller/joint_trajectory`. |
+| `joint_position_topic` | string | `/joint_position_topic/no_param` | – | cuRobo trajectory topic. Shipped configs: `/dynamic_trajectory_controller/joint_trajectory`. |
 | `slice_period` | double | `0.01` | s | Stage-1 period and nominal segment length. |
 | `max_stamp_offset` | double | `1.0` | s | A `header.stamp` further than this from the node's clock is ignored (treated as zero) with a warning. Catches a `use_sim_time` mismatch between cuRobo and this node, which would otherwise skip the whole trajectory or freeze at its start. |
 
@@ -187,7 +187,7 @@ Takes every JPC parameter above except `publish_period`, plus:
 | Name (deployment default) | Dir | Type | QoS | Rate | Notes |
 |---|---|---|---|---|---|
 | `/movensys_manipulator_arm_controller/follow_joint_trajectory` | action server | `control_msgs/FollowJointTrajectory` | action default | per goal | Name from `joint_trajectory_action`. Every goal is `ACCEPT_AND_EXECUTE`d on a detached thread, because `handleGoal` accepts unconditionally. The server only exists while the node is `active`, so an inactive node has no server to call at all. |
-| `/movensys_manipulator_arm_controller/joint_trajectory` | sub | `trajectory_msgs/JointTrajectory` | default, depth 1 | producer | Name from `joint_trajectory_topic`. Only the **last point** of each message is used — this is a streaming target, not a queued trajectory. |
+| `/movensys_manipulator_arm_controller/joint_trajectory` | sub | `trajectory_msgs/JointTrajectory` | default, depth 1 | producer | Name from `joint_position_topic`. Only the **last point** of each message is used — this is a streaming target, not a queued trajectory. |
 | `/moveit2_trajectory/execution_active` | pub (JTC) / sub (JPC) | `std_msgs/Bool` | **transient_local**, depth 1 | on change | Arbitration latch: `true` for the duration of a planned goal. Latched so a controller that joins late sees the current state. |
 | `/servo_node/delta_joint_cmds` | pub (JTC) | `control_msgs/JointJog` | default, depth 10 | on goal exit | Zero-velocity jog for the goal's joint names, published on *every* exit path (success, abort, cancel) so MoveIt Servo does not resume with a stale delta. Hardcoded, not a parameter. |
 | `/joint_states` | pub | `sensor_msgs/JointState` | default, depth 1 | `joint_feedback_rate` | Name from `encoder_joint_topic`. `name` = `joint_name` + `gripper_joint_name`; `position`/`velocity` = `actualPos`/`actualVelocity`; no `effort`. Header stamped from the node clock. |
@@ -439,7 +439,7 @@ joint_position_controller:
   ros__parameters:
     joint_axes: [0, 1, 2, 3, 4, 5]
     joint_name: ["joint1", "joint2", "joint3", "joint4", "joint5", "joint6"]
-    joint_trajectory_topic: /movensys_manipulator_arm_controller/joint_trajectory
+    joint_position_topic: /movensys_manipulator_arm_controller/joint_trajectory
     buffer_cycles: 2048
     cycle_time: 0.001
     sample_cycles: 1
@@ -499,7 +499,7 @@ What the Toolkit needs to template per robot / per deployment:
   `gripper_joint_name`, `wmx_gripper_topic`, `pre_setup_io` — and on gripperless
   arms drop `gripper_controller` from `managed_nodes` entirely and leave
   `use_gripper` at its `false` default.
-- **Per planning stack:** `joint_trajectory_action` and `joint_trajectory_topic`,
+- **Per planning stack:** `joint_trajectory_action` and `joint_position_topic`,
   which must match the MoveIt2 controller configuration and the Servo output topic.
 - **Usually defaults:** `buffer_cycles`, `sample_cycles`, `lead_time`, `stream_timeout`, `interpolation`, and the
   simulator mirror topics (leave them at the shipped values unless Isaac/Gazebo is
