@@ -326,7 +326,7 @@ MoveIt2 is configured to call:
 
 ```yaml
 joint_trajectory_action: /movensys_manipulator_arm_controller/follow_joint_trajectory
-joint_trajectory_topic: /movensys_manipulator_arm_controller/joint_trajectory
+joint_position_topic: /movensys_manipulator_arm_controller/joint_trajectory
 ```
 
 The action name must match the controller name in the MoveIt2 controllers YAML

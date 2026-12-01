@@ -14,6 +14,7 @@
 
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_lifecycle/lifecycle_node.hpp"
+#include "rclcpp_lifecycle/lifecycle_publisher.hpp"
 #include "lifecycle_msgs/msg/state.hpp"
 
 #include "std_msgs/msg/bool.hpp"
@@ -95,7 +96,7 @@ private:
 
   std::vector<int64_t> jointAxes_;
   std::vector<std::string> jointNames_;
-  std::string jointTrajectoryTopic_;
+  std::string jointPositionTopic_;
   int bufferCycles_ = 0;
   int sampleCycles_ = 0;
   double publishPeriod_ = 0.0;
@@ -122,10 +123,12 @@ private:
   std::chrono::steady_clock::time_point lastReceived_;
 
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr execActiveSub_;
-  rclcpp::Subscription<trajectory_msgs::msg::JointTrajectory>::SharedPtr jointTrajectorySub_;
+  rclcpp::Subscription<trajectory_msgs::msg::JointTrajectory>::SharedPtr jointPositionSub_;
   rclcpp::TimerBase::SharedPtr watchdogTimer_;
+  rclcpp_lifecycle::LifecyclePublisher<std_msgs::msg::Bool>::SharedPtr streamActivePub_;
 
   void setRosParameter();
+  void publishStreamActive(bool active);
 
   bool startStream();
   void stopStream(const char * reason);
@@ -139,7 +142,7 @@ private:
     const trajectory_msgs::msg::JointTrajectory & traj, size_t index, JointSample & sample);
 
   void execActiveCallback(const std_msgs::msg::Bool::SharedPtr msg);
-  void jointTrajectoryCallback(const trajectory_msgs::msg::JointTrajectory::SharedPtr msg);
+  void jointPositionCallback(const trajectory_msgs::msg::JointTrajectory::SharedPtr msg);
   void watchdogCallback();
 };
 

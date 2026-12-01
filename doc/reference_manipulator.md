@@ -120,7 +120,7 @@ sizes the WMX spline buffer allocated at `configure` (channel `kSplineChannel` =
 |---|---|---|---|---|
 | `joint_axes` | int[] | `[]` | – | WMX3 axis index per joint. |
 | `joint_name` | string[] | `[j1..j6]` | – | Name→axis map for the incoming `joint_names`; pairs positionally with `joint_axes`. An unknown name or a joint count mismatch drops the message (throttled warn). |
-| `joint_trajectory_topic` | string | `/joint_trajectory_topic/no_param` | – | Streamed trajectory input from MoveIt Servo (e.g. `/movensys_manipulator_arm_controller/joint_trajectory`). |
+| `joint_position_topic` | string | `/joint_position_topic/no_param` | – | Streamed trajectory input from MoveIt Servo (e.g. `/movensys_manipulator_arm_controller/joint_trajectory`). |
 | `buffer_cycles` | int | `2048` | commands | `OpenCyclicBuffer` capacity. |
 | `cycle_time` | double | `0.001` | s | Engine cycle. Used only when the engine does not report one; a mismatch with the engine warns and the engine's value wins. |
 | `sample_cycles` | int | `1` | engine cycles | `intervalCycles` of each queued command. |
@@ -147,8 +147,9 @@ sizes the WMX spline buffer allocated at `configure` (channel `kSplineChannel` =
 | Name (deployment default) | Dir | Type | QoS | Rate | Notes |
 |---|---|---|---|---|---|
 | `/movensys_manipulator_arm_controller/follow_joint_trajectory` | action server | `control_msgs/FollowJointTrajectory` | action default | per goal | Name from `joint_trajectory_action`. Every goal is `ACCEPT_AND_EXECUTE`d on a detached thread, because `handleGoal` accepts unconditionally. The server only exists while the node is `active`, so an inactive node has no server to call at all. |
-| `/movensys_manipulator_arm_controller/joint_trajectory` | sub | `trajectory_msgs/JointTrajectory` | default, depth 1 | producer | Name from `joint_trajectory_topic`. Only the **last point** of each message is used — this is a streaming target, not a queued trajectory. |
+| `/movensys_manipulator_arm_controller/joint_trajectory` | sub | `trajectory_msgs/JointTrajectory` | default, depth 1 | producer | Name from `joint_position_topic`. Only the **last point** of each message is used — this is a streaming target, not a queued trajectory. |
 | `/moveit2_trajectory/execution_active` | pub (JTC) / sub (JPC) | `std_msgs/Bool` | **transient_local**, depth 1 | on change | Arbitration latch: `true` for the duration of a planned goal. Latched so a controller that joins late sees the current state. |
+| `/joint_position_controller/stream_active` | pub (JPC) / sub (JTC) | `std_msgs/Bool` | **transient_local**, depth 1 | on change | `true` while JPC owns the axes (stream open or draining). JTC waits for `false` before starting a goal. |
 | `/servo_node/delta_joint_cmds` | pub (JTC) | `control_msgs/JointJog` | default, depth 10 | on goal exit | Zero-velocity jog for the goal's joint names, published on *every* exit path (success, abort, cancel) so MoveIt Servo does not resume with a stale delta. Hardcoded, not a parameter. |
 | `/joint_states` | pub | `sensor_msgs/JointState` | default, depth 1 | `joint_feedback_rate` | Name from `encoder_joint_topic`. `name` = `joint_name` + `gripper_joint_name`; `position`/`velocity` = `actualPos`/`actualVelocity`; no `effort`. Header stamped from the node clock. |
 | `/isaacsim/joint_command` | pub | `sensor_msgs/JointState` | default, depth 1 | `joint_feedback_rate` | Same content, **zero header stamp** (published before stamping). |
@@ -278,18 +279,29 @@ controller. `wmx/axes/stop` is never blocked, and the servo/config services stay
 the broadcaster needs `set_servo_on` to activate. See `reference_general_nodes.md`.
 
 **Planned vs. streamed arbitration.** Both motion controllers can command the same
-axes, so they interlock over `/moveit2_trajectory/execution_active`:
+axes, so they interlock over `/moveit2_trajectory/execution_active` and
+`/joint_position_controller/stream_active`:
 
-1. A `FollowJointTrajectory` goal publishes `true` on entry.
+1. A `FollowJointTrajectory` goal publishes `true` on `execution_active` on entry.
 2. `joint_position_controller` aborts and closes an open stream, then drops every
    incoming streamed trajectory while it holds.
-3. On exit (success, abort, or cancel) the trajectory controller publishes `false`
+3. `joint_position_controller` publishes a latched `stream_active`: `true` from stream
+   open until the stream has drained and closed, `false` otherwise. Before starting
+   its spline, the trajectory controller waits up to 1 s for `stream_active: false`
+   and every axis `opState == Idle`, else aborts the goal with `INVALID_GOAL`.
+4. Neither controller starts motion unless every one of its axes reports
+   `opState == Idle` in WMX (a running spline or an open cyclic buffer is not idle).
+   A rejected stream start is retried on the next servo message.
+5. On exit (success, abort, or cancel) the trajectory controller publishes `false`
    and sends a zero `JointJog` to `/servo_node/delta_joint_cmds`.
 
 A servo stream in flight is aborted, not decelerated, when a planned goal starts.
 
 **Goal execution** (`joint_trajectory_controller`, on a detached thread per goal):
 
+0. On goal request: reject if the node is not active; wait up to 200 ms for a
+   previous goal to finish, then reject if one is still running (no queuing or
+   preemption).
 1. Publish `execution_active: true`, set the `goalRunning_` flag.
 2. Abort with `INVALID_GOAL` if the goal carries no points, more than 1000 points,
    a `joint_names` list that does not match `joint_name`, or a point with fewer
@@ -297,7 +309,8 @@ A servo stream in flight is aborted, not decelerated, when a planned goal starts
 3. Map each goal column to its axis by `joint_name`, then fill the spline buffer
    from `positions` + `time_from_start`, force the first timestamp to 0, drop a
    final point less than 1 ms after its predecessor.
-4. `StartCSplinePos(buffer 0, ...)`; a WMX error aborts the goal with
+4. Wait for the axes to be free (see arbitration above), then
+   `StartCSplinePos(buffer 0, ...)`; a WMX error aborts the goal with
    `result.error_code` set to the raw WMX code.
 5. Poll every 10 ms until `inPos` is set on every `joint_axes` entry, then
    `succeed`. A cancel request issues `Stop` + `Wait` and reports `canceled`;
@@ -390,7 +403,7 @@ joint_position_controller:
   ros__parameters:
     joint_axes: [0, 1, 2, 3, 4, 5]
     joint_name: ["joint1", "joint2", "joint3", "joint4", "joint5", "joint6"]
-    joint_trajectory_topic: /movensys_manipulator_arm_controller/joint_trajectory
+    joint_position_topic: /movensys_manipulator_arm_controller/joint_trajectory
     buffer_cycles: 2048
     cycle_time: 0.001
     sample_cycles: 1
@@ -450,7 +463,7 @@ What the Toolkit needs to template per robot / per deployment:
   `gripper_joint_name`, `wmx_gripper_topic`, `pre_setup_io` — and on gripperless
   arms drop `gripper_controller` from `managed_nodes` entirely and leave
   `use_gripper` at its `false` default.
-- **Per planning stack:** `joint_trajectory_action` and `joint_trajectory_topic`,
+- **Per planning stack:** `joint_trajectory_action` and `joint_position_topic`,
   which must match the MoveIt2 controller configuration and the Servo output topic.
 - **Usually defaults:** `buffer_cycles`, `sample_cycles`, `lead_time`, `stream_timeout`, `interpolation`, and the
   simulator mirror topics (leave them at the shipped values unless Isaac/Gazebo is

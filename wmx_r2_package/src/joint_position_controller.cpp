@@ -176,6 +176,11 @@ int JointPositionControllerApi::getStatus(
         std::to_string(status.axesStatus[axis].ampAlarm) + ")";
       return ErrorCode::ArgumentOutOfRange;
     }
+    if (status.axesStatus[axis].opState != wmx3Api::OperationState::Idle) {
+      message = "Axis " + std::to_string(axis) + " is busy with another motion (opState=" +
+        std::to_string(static_cast<int>(status.axesStatus[axis].opState)) + ")";
+      return ErrorCode::ArgumentOutOfRange;
+    }
     posCmd.push_back(status.axesStatus[axis].posCmd);
   }
 
@@ -331,8 +336,8 @@ void JointPositionController::setRosParameter()
   jointAxes_ = this->declare_parameter<std::vector<int64_t>>("joint_axes", std::vector<int64_t>{});
   jointNames_ = this->declare_parameter<std::vector<std::string>>(
     "joint_name", {"j1", "j2", "j3", "j4", "j5", "j6"});
-  jointTrajectoryTopic_ = this->declare_parameter<std::string>(
-    "joint_trajectory_topic", "/joint_trajectory_topic/no_param");
+  jointPositionTopic_ = this->declare_parameter<std::string>(
+    "joint_position_topic", "/joint_position_topic/no_param");
   bufferCycles_ = this->declare_parameter<int>("buffer_cycles", 2048);
   cycleTime_ = this->declare_parameter<double>("cycle_time", 0.001);
   sampleCycles_ = this->declare_parameter<int>("sample_cycles", 1);
@@ -425,7 +430,7 @@ void JointPositionController::setRosParameter()
 
   RCLCPP_INFO(this->get_logger(), "===== ROS2 Parameters =====");
   RCLCPP_INFO(this->get_logger(), "joint_axes: [%s]", jointAxesText.c_str());
-  RCLCPP_INFO(this->get_logger(), "joint_trajectory_topic: %s", jointTrajectoryTopic_.c_str());
+  RCLCPP_INFO(this->get_logger(), "joint_position_topic: %s", jointPositionTopic_.c_str());
   RCLCPP_INFO(this->get_logger(), "buffer_cycles: %d", bufferCycles_);
   RCLCPP_INFO(this->get_logger(), "cycle_time: %f", cycleTime_);
   RCLCPP_INFO(this->get_logger(), "sample_cycles: %d", sampleCycles_);
@@ -481,6 +486,9 @@ JointPositionController::CallbackReturn JointPositionController::on_configure(
   }
   RCLCPP_INFO(this->get_logger(), "Engine cycle time: %.3f ms", cycleTime_ * 1e3);
 
+  streamActivePub_ = this->create_publisher<std_msgs::msg::Bool>(
+    "~/stream_active", rclcpp::QoS(1).transient_local());
+
   RCLCPP_INFO(this->get_logger(), "joint_position_controller is configured");
   return CallbackReturn::SUCCESS;
 }
@@ -488,18 +496,21 @@ JointPositionController::CallbackReturn JointPositionController::on_configure(
 JointPositionController::CallbackReturn JointPositionController::on_activate(
   const rclcpp_lifecycle::State & previous_state)
 {
-  execActiveSub_ = this->create_subscription<std_msgs::msg::Bool>(
+  inExecution_ = false;
+
+  execActiveSub_ =this->create_subscription<std_msgs::msg::Bool>(
     "/moveit2_trajectory/execution_active", rclcpp::QoS(1).transient_local(),
     std::bind(&JointPositionController::execActiveCallback, this, _1));
 
-  jointTrajectorySub_ = this->create_subscription<trajectory_msgs::msg::JointTrajectory>(
-    jointTrajectoryTopic_, 10,
-    std::bind(&JointPositionController::jointTrajectoryCallback, this, _1));
+  jointPositionSub_ = this->create_subscription<trajectory_msgs::msg::JointTrajectory>(
+    jointPositionTopic_, 10,
+    std::bind(&JointPositionController::jointPositionCallback, this, _1));
 
   watchdogTimer_ = this->create_wall_timer(
     10ms, std::bind(&JointPositionController::watchdogCallback, this));
 
   LifecycleNode::on_activate(previous_state);
+  publishStreamActive(false);
 
   RCLCPP_INFO(this->get_logger(), "joint_position_controller is active");
   return CallbackReturn::SUCCESS;
@@ -509,10 +520,11 @@ JointPositionController::CallbackReturn JointPositionController::on_deactivate(
   const rclcpp_lifecycle::State & previous_state)
 {
   watchdogTimer_.reset();
-  jointTrajectorySub_.reset();
+  jointPositionSub_.reset();
   execActiveSub_.reset();
 
   stopStream("deactivating");
+  publishStreamActive(false);
 
   LifecycleNode::on_deactivate(previous_state);
 
@@ -524,9 +536,20 @@ JointPositionController::CallbackReturn JointPositionController::on_cleanup(
   const rclcpp_lifecycle::State &)
 {
   api_->closeDevice();
+  streamActivePub_.reset();
 
   RCLCPP_INFO(this->get_logger(), "joint_position_controller is cleaned up");
   return CallbackReturn::SUCCESS;
+}
+
+void JointPositionController::publishStreamActive(bool active)
+{
+  if (!streamActivePub_ || !streamActivePub_->is_activated()) {
+    return;
+  }
+  std_msgs::msg::Bool msg;
+  msg.data = active;
+  streamActivePub_->publish(msg);
 }
 
 JointPositionController::CallbackReturn JointPositionController::on_shutdown(
@@ -604,6 +627,7 @@ bool JointPositionController::startStream()
 
   streaming_ = true;
   draining_ = false;
+  publishStreamActive(true);
   RCLCPP_INFO(this->get_logger(), "Servo stream started");
   return true;
 }
@@ -622,6 +646,7 @@ void JointPositionController::stopStream(const char * reason)
 
   streaming_ = false;
   draining_ = false;
+  publishStreamActive(false);
   RCLCPP_INFO(this->get_logger(), "Servo stream stopped: %s", reason);
 }
 
@@ -850,7 +875,7 @@ bool JointPositionController::readPoint(
   return true;
 }
 
-void JointPositionController::jointTrajectoryCallback(
+void JointPositionController::jointPositionCallback(
   const trajectory_msgs::msg::JointTrajectory::SharedPtr msg)
 {
   if (msg->points.empty() || inExecution_.load()) {
