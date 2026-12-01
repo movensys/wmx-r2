@@ -324,8 +324,8 @@ WmxEngineNode::WmxEngineNode()
   config.wmxParamFilePath = this->declare_parameter<std::string>("wmx_param_file_path", "");
   config.communicationStartDelaySec = this->declare_parameter<double>(
     "communication_start_delay_sec", config.communicationStartDelaySec);
-  if (!std::isfinite(config.communicationStartDelaySec)
-    || config.communicationStartDelaySec < 0.0)
+  if (!std::isfinite(config.communicationStartDelaySec) ||
+    config.communicationStartDelaySec < 0.0)
   {
     throw rclcpp::exceptions::InvalidParameterValueException(
             "communication_start_delay_sec must be finite and non-negative");
