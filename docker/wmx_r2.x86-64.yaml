@@ -4,3 +4,9 @@ services:
       - XAUTHORITY=/tmp/.docker.xauth
     volumes:
       - /tmp/.docker.xauth:/tmp/.docker.xauth:ro
+      - type: bind
+        source: /dev/hugepages
+        target: /dev/hugepages
+        read_only: false
+        bind:
+          create_host_path: false
