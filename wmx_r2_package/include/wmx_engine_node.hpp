@@ -29,6 +29,7 @@ public:
     std::string wmxParamFilePath;
     int core = -1;
     int64_t affinityMask = 0;
+    double communicationStartDelaySec = 5.0;
   };
 
   WmxEngineNodeApi(const rclcpp::Logger & logger, const Config & config);
