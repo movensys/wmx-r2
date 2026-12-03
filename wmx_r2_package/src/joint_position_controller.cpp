@@ -498,7 +498,7 @@ JointPositionController::CallbackReturn JointPositionController::on_activate(
 {
   inExecution_ = false;
 
-  execActiveSub_ =this->create_subscription<std_msgs::msg::Bool>(
+  execActiveSub_ = this->create_subscription<std_msgs::msg::Bool>(
     "/moveit2_trajectory/execution_active", rclcpp::QoS(1).transient_local(),
     std::bind(&JointPositionController::execActiveCallback, this, _1));
 
