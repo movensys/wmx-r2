@@ -4,8 +4,8 @@ The manipulator stack is five standalone rclcpp lifecycle nodes
 (`wmx_r2_package/src/joint_state_broadcaster.cpp`,
 `joint_trajectory_controller.cpp`, `joint_position_controller.cpp`,
 `dynamic_trajectory_controller.cpp`, `gripper_controller.cpp`) that sit on top of the general WMX nodes and expose the
-MoveIt2 contract: a `FollowJointTrajectory` action in, `/joint_states` out, plus a
-streaming (servo) path and a gripper service. Each attaches to the WMX3 device
+MoveIt2 contract: a `FollowJointTrajectory` action in, `/joint_states` out, plus two
+streaming paths (MoveIt Servo and the cuRoboV2 MPC) and a gripper service. Each attaches to the WMX3 device
 itself and talks to CoreMotion / AdvancedMotion / IO directly — the general nodes
 own the engine, not the motion these controllers command.
 
@@ -20,10 +20,11 @@ own the engine, not the motion these controllers command.
   (JointTrajectory stream)   │ joint_position_controller     │──▶ WMX3 CyclicBuffer
                              │  (lifecycle) cubic stream     │    AbsolutePos per cycle
                              └───────────────────────────────┘
- Replanning planner ────────▶┌───────────────────────────────┐
-  (cuRobo MPC               │ dynamic_trajectory_controller │──▶ WMX3 CyclicBuffer
-   JointTrajectory, 20 Hz)   │  slicer + shared stream       │    AbsolutePos per cycle
+ cuRoboV2 MPC ──────────────▶┌───────────────────────────────┐
+  (JointTrajectory, 20 Hz,   │ dynamic_trajectory_controller │──▶ WMX3 CyclicBuffer
+   each one a replan)        │  (lifecycle) slicer + stream  │    AbsolutePos per cycle
                              └───────────────────────────────┘
+        JPC ◀── /<node>/stream_active (Bool, latched) ──▶ DTC   (each blocks the other)
                              ┌───────────────────────────────┐
  configure / activate ──────▶│ joint_state_broadcaster       │──▶ /joint_states  (JointState)
   from                       │  (lifecycle) @ rate (100 Hz)  │──▶ isaacsim topic (JointState)
@@ -39,7 +40,7 @@ own the engine, not the motion these controllers command.
 | `joint_state_broadcaster` | Encoder feedback → `/joint_states`; clears amp alarms and switches servos on at activate | always |
 | `joint_trajectory_controller` | `FollowJointTrajectory` action → WMX3 time-based C-spline | always |
 | `joint_position_controller` | MoveIt Servo's streamed `JointTrajectory` → WMX3 CyclicBuffer | always |
-| `dynamic_trajectory_controller` | cuRobo MPC `JointTrajectory` topic, each message replacing the running trajectory → sliced → JPC stream → WMX3 CyclicBuffer | always |
+| `dynamic_trajectory_controller` | cuRoboV2 MPC `JointTrajectory` topic, each message replacing the running trajectory → sliced → its own stream → WMX3 CyclicBuffer | always |
 | `gripper_controller` | Gripper open/close over a WMX IO output bit | only with `use_gripper:=true` |
 
 "Started" is for `wmx_r2_manipulator.launch.py`.
@@ -186,7 +187,10 @@ Takes every JPC parameter above except `publish_period`, plus:
 |---|---|---|---|---|---|
 | `/movensys_manipulator_arm_controller/follow_joint_trajectory` | action server | `control_msgs/FollowJointTrajectory` | action default | per goal | Name from `joint_trajectory_action`. Every goal is `ACCEPT_AND_EXECUTE`d on a detached thread, because `handleGoal` accepts unconditionally. The server only exists while the node is `active`, so an inactive node has no server to call at all. |
 | `/movensys_manipulator_arm_controller/joint_trajectory` | sub | `trajectory_msgs/JointTrajectory` | default, depth 1 | producer | Name from `joint_position_topic`. Only the **last point** of each message is used — this is a streaming target, not a queued trajectory. |
-| `/moveit2_trajectory/execution_active` | pub (JTC) / sub (JPC) | `std_msgs/Bool` | **transient_local**, depth 1 | on change | Arbitration latch: `true` for the duration of a planned goal. Latched so a controller that joins late sees the current state. |
+| `/dynamic_trajectory_controller/joint_trajectory` | sub (DTC) | `trajectory_msgs/JointTrajectory` | default, depth 10 | producer (cuRoboV2: 20 Hz) | Name from DTC's `joint_position_topic`. The **whole trajectory** is used and each message replaces the running one; `header.stamp` places the takeover, see C2. |
+| `/moveit2_trajectory/execution_active` | pub (JTC) / sub (JPC, DTC) | `std_msgs/Bool` | **transient_local**, depth 1 | on change | Arbitration latch: `true` for the duration of a planned goal. Latched so a controller that joins late sees the current state. |
+| `/joint_position_controller/stream_active` | pub (JPC) / sub (DTC, JTC) | `std_msgs/Bool` | **transient_local**, depth 1 | on change | `true` from JPC's stream open to close. DTC drops its input while it is `true`; JTC waits for it to be `false` before a goal. |
+| `/dynamic_trajectory_controller/stream_active` | pub (DTC) / sub (JPC, JTC) | `std_msgs/Bool` | **transient_local**, depth 1 | on change | `true` from DTC's stream open to close. JPC drops its input while it is `true`; JTC waits for it to be `false` before a goal. |
 | `/servo_node/delta_joint_cmds` | pub (JTC) | `control_msgs/JointJog` | default, depth 10 | on goal exit | Zero-velocity jog for the goal's joint names, published on *every* exit path (success, abort, cancel) so MoveIt Servo does not resume with a stale delta. Hardcoded, not a parameter. |
 | `/joint_states` | pub | `sensor_msgs/JointState` | default, depth 1 | `joint_feedback_rate` | Name from `encoder_joint_topic`. `name` = `joint_name` + `gripper_joint_name`; `position`/`velocity` = `actualPos`/`actualVelocity`; no `effort`. Header stamped from the node clock. |
 | `/isaacsim/joint_command` | pub | `sensor_msgs/JointState` | default, depth 1 | `joint_feedback_rate` | Same content, **zero header stamp** (published before stamping). |
@@ -229,8 +233,9 @@ manager discovers each node under its fully-qualified name, and
   | `Float64MultiArray.data` on the Gazebo position topic | **rad**, then the gripper values in **m** |
   | `Float64MultiArray.data` on the Gazebo velocity topic | **rad/s**, no gripper entries |
   | `joint_feedback_rate` | Hz |
-  | `lead_time`, `stream_timeout` (`joint_position_controller`) | s |
-  | `max_velocity`, `max_acceleration`, `stop_deceleration` (`joint_position_controller`) | rad/s, rad/s², rad/s² |
+  | `lead_time`, `stream_timeout` (`joint_position_controller`, `dynamic_trajectory_controller`) | s |
+  | `slice_period`, `max_stamp_offset` (`dynamic_trajectory_controller`) | s |
+  | `max_velocity`, `max_acceleration`, `stop_deceleration` (`joint_position_controller`, `dynamic_trajectory_controller`) | rad/s, rad/s², rad/s² |
 
   This is why MoveIt, RViz, Isaac Sim and Gazebo all read correctly without a
   conversion step: they expect radians and metres, and the axes deliver them.
@@ -252,6 +257,11 @@ manager discovers each node under its fully-qualified name, and
   `max_velocity` limit. A
   stream starts from the **commanded** position (`posCmd`) and closes only after the
   limited command has settled on the final point.
+- `dynamic_trajectory_controller` is **time-based in, cycle-based out**: it keeps the
+  whole `JointTrajectory` (`positions`, `velocities` and `time_from_start`) and every
+  `slice_period` samples it one segment ahead, then queues that segment through the
+  same interpolation, depth regulation and `max_acceleration` / `max_velocity` limiter
+  as JPC. Unlike JPC it uses `header.stamp` to place a replan on the time axis.
 - Gripper state is a single IO **bit**, so feedback is two-valued: the broadcaster
   reports `gripper_close_value` or `gripper_open_value`, never anything between.
 
@@ -259,7 +269,7 @@ manager discovers each node under its fully-qualified name, and
 
 ## Lifecycle and runtime behaviour
 
-**Startup.** All four are managed (lifecycle) nodes. They start `unconfigured` and
+**Startup.** All five are managed (lifecycle) nodes. They start `unconfigured` and
 do nothing until `wmx_lifecycle_manager_node` drives them — automatically once
 `wmx_engine_node` reports `Communicating`, or on demand through
 `wmx/lifecycle/set_node_state` / `ros2 lifecycle set`. The manipulator configs list
@@ -299,6 +309,10 @@ Per-node activation:
   and `on_deactivate` waits for it (warning if it outlasts the stop timeout).
 - **`joint_position_controller`**: the buffer opens on the first streamed point and
   closes once the stop segment drains. `on_deactivate` aborts and closes it.
+- **`dynamic_trajectory_controller`**: `on_activate` creates the trajectory
+  subscription and the `slice_period` timer. The buffer opens on the first accepted
+  trajectory and closes once the end position is held and the buffer drains.
+  `on_deactivate` aborts and closes it and drops the stored trajectory.
 - **`gripper_controller`** — `on_activate`/`on_deactivate` only flip the gate that
   the service checks; the output bit is left as-is.
 
@@ -328,8 +342,8 @@ the same axes; only one moves them at a time:
 
 1. A `FollowJointTrajectory` goal publishes `true` on entry.
 2. `joint_position_controller` and `dynamic_trajectory_controller` abort and close an
-   open stream (DTC aborts its action goal), then drop every incoming trajectory while
-   it holds.
+   open stream (DTC also drops its stored trajectory), then drop every incoming
+   trajectory while it holds.
 3. On exit (success, abort, or cancel) the trajectory controller publishes `false`
    and sends a zero `JointJog` to `/servo_node/delta_joint_cmds`.
 
@@ -357,7 +371,7 @@ check, no timeout, and no `motionComplete` check: completion is `inPos` alone.
 
 **Process model.** Each node ships as its own executable, one process per node.
 `joint_state_broadcaster` runs on a `MultiThreadedExecutor` (its activate-time
-service calls need it); the other three run on the default single-threaded
+service calls need it); the other four run on the default single-threaded
 executor. The trajectory controller runs each goal on a **detached** thread; it is
 never joined. `on_deactivate` and `on_cleanup` call `waitForGoalToFinish()`, which
 polls the `goalRunning_` flag up to `kGoalStopTimeoutMs` and warns if the goal
@@ -491,20 +505,24 @@ controller name in the MoveIt controllers YAML on the planning side.
 What the Toolkit needs to template per robot / per deployment:
 
 - **Always per robot:** `joint_axes` and `joint_name` (identical lists across the
-  three motion nodes), `joint_feedback_rate`, and the WMX parameter XML
+  four motion nodes), `joint_feedback_rate`, and the WMX parameter XML
   (`wmx_param_file_path`) that defines the joint unit scaling and limits.
 - **Per gripper:** `gripper_address`, `gripper_open_value`/`gripper_close_value`,
   `gripper_joint_name`, `wmx_gripper_topic`, `pre_setup_io` — and on gripperless
   arms drop `gripper_controller` from `managed_nodes` entirely and leave
   `use_gripper` at its `false` default.
-- **Per planning stack:** `joint_trajectory_action` and `joint_position_topic`,
-  which must match the MoveIt2 controller configuration and the Servo output topic.
-- **Usually defaults:** `buffer_cycles`, `sample_cycles`, `lead_time`, `stream_timeout`, `interpolation`, and the
+- **Per planning stack:** `joint_trajectory_action` and JPC's `joint_position_topic`,
+  which must match the MoveIt2 controller configuration and the Servo output topic,
+  and DTC's `joint_position_topic`, which must match cuRoboV2's `output_topic`.
+- **Usually defaults:** `buffer_cycles`, `sample_cycles`, `lead_time`, `stream_timeout`, `interpolation`,
+  DTC's `slice_period` and `max_stamp_offset`, and the
   simulator mirror topics (leave them at the shipped values unless Isaac/Gazebo is
   in the loop).
 - **Not parameterized (by design):** the lifecycle gate
   (`wmx_lifecycle_manager_node` owns it), the arbitration topic
-  `/moveit2_trajectory/execution_active` and servo reset topic
+  `/moveit2_trajectory/execution_active`, the stream latches
+  `/joint_position_controller/stream_active` and
+  `/dynamic_trajectory_controller/stream_active`, and servo reset topic
   `/servo_node/delta_joint_cmds`, the 1000-point spline buffer size, the
   clear-alarm/servo-on sequence (fixed to activate), and any gear-ratio scaling
   (WMX XML owns it).

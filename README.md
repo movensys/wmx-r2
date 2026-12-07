@@ -88,9 +88,10 @@ Full documentation, application examples and integration scenarios:
 
 - [x] Engine, lifecycle, axis, IO, and EtherCAT master control nodes
 - [x] Lifecycle manager that follows the engine state and drives every controller
-- [x] Manipulator stack: joint state feedback, trajectory action, streamed position, gripper
+- [x] Manipulator stack: joint state feedback, trajectory action, streamed position, dynamic trajectory, gripper
 - [x] Differential-drive stack: velocity command, wheel feedback, dead-reckoned odometry
 - [x] MoveIt2 integration: `FollowJointTrajectory` action plus a MoveIt Servo streaming path
+- [x] cuRoboV2 integration: a replanned-trajectory streaming path (`dynamic_trajectory_controller`)
 - [x] `ros2_control` hardware interface (`wmx_system_hardware`) for both stacks
 - [x] Hardware-agnostic launch files: config, WMX parameters, URDF and controllers are all arguments
 - [x] Digital-twin mirror topics for Isaac Sim and Gazebo
@@ -158,7 +159,7 @@ perception stacks live in companion repositories:
 
 | Repository | Provides |
 |------------|----------|
-| [movensys-manipulator](https://github.com/movensys/movensys-manipulator) | MoveIt2 and Isaac cuMotion planning, Nvblox / YOLO / AprilTag perception |
+| [movensys-manipulator](https://github.com/movensys/movensys-manipulator) | MoveIt2, Isaac cuMotion and cuRoboV2 planning, Nvblox / YOLO / AprilTag perception |
 | [movensys-navigation](https://github.com/movensys/movensys-navigation) | Nav2 configuration, EKF odometry and SLAM for a differential-drive base |
 | [movensys-intelligence](https://github.com/movensys/movensys-intelligence) | VLM / LLM voice layer built on the manipulator stack |
 | [movensys-simulation](https://github.com/movensys/movensys-simulation) | Isaac Sim scenes for the manipulator and navigation scenarios |
@@ -174,6 +175,7 @@ perception stacks live in companion repositories:
 | `wmx_ethercat_node` | EtherCAT master operations, network scan and slave management (lifecycle) |
 | `joint_trajectory_controller` | Receives `FollowJointTrajectory` goals and executes them via WMX3 C-spline (lifecycle) |
 | `joint_position_controller` | Streams MoveIt Servo's `JointTrajectory` (position, velocity, acceleration) into a WMX3 CyclicBuffer (lifecycle) |
+| `dynamic_trajectory_controller` | Follows a continuously replanned `JointTrajectory` (cuRoboV2 MPC), slicing it into a WMX3 CyclicBuffer; each message replaces the running trajectory (lifecycle) |
 | `differential_drive_controller` | Differential-drive command and dead-reckoned odometry loop (lifecycle) |
 | `joint_state_broadcaster` | Publishes encoder feedback to `/joint_states`; clears alarms and switches the servos on when activated (lifecycle) |
 | `gripper_controller` | Gripper open/close over a WMX IO output bit (lifecycle) |
@@ -183,9 +185,9 @@ perception stacks live in companion repositories:
 | Launch file | Purpose | Nodes started |
 |-------------|---------|---------------|
 | [wmx_r2_general_nodes.launch.py](wmx_r2_package/launch/wmx_r2_general_nodes.launch.py) | Low-level axis / IO / EtherCAT control | `wmx_engine_node`, `wmx_lifecycle_manager_node`, `wmx_core_motion_node`, `wmx_io_node`, `wmx_ethercat_node` |
-| [wmx_r2_manipulator.launch.py](wmx_r2_package/launch/wmx_r2_manipulator.launch.py) | Manipulator trajectory control | general nodes + `joint_state_broadcaster`, `joint_trajectory_controller`, `joint_position_controller`, and `gripper_controller` when `use_gripper:=true` |
+| [wmx_r2_manipulator.launch.py](wmx_r2_package/launch/wmx_r2_manipulator.launch.py) | Manipulator trajectory control | general nodes + `joint_state_broadcaster`, `joint_trajectory_controller`, `joint_position_controller`, `dynamic_trajectory_controller`, and `gripper_controller` when `use_gripper:=true` |
 | [wmx_r2_differential.launch.py](wmx_r2_package/launch/wmx_r2_differential.launch.py) | Differential-drive base control | general nodes + `joint_state_broadcaster`, `differential_drive_controller` |
-| [wmx_r2_control_manipulator.launch.py](wmx_r2_control/launch/wmx_r2_control_manipulator.launch.py) | Manipulator through `ros2_control` | general nodes + `joint_trajectory_controller`, `joint_position_controller`, `robot_state_publisher`, `ros2_control_node` (`WmxSystemHardware`), a `joint_state_broadcaster` spawner and an Isaac Sim relay |
+| [wmx_r2_control_manipulator.launch.py](wmx_r2_control/launch/wmx_r2_control_manipulator.launch.py) | Manipulator through `ros2_control` | general nodes + `joint_trajectory_controller`, `joint_position_controller`, `dynamic_trajectory_controller`, `robot_state_publisher`, `ros2_control_node` (`WmxSystemHardware`), a `joint_state_broadcaster` spawner and an Isaac Sim relay |
 | [wmx_r2_control_differential.launch.py](wmx_r2_control/launch/wmx_r2_control_differential.launch.py) | Differential base through `ros2_control` | general nodes + `robot_state_publisher`, `ros2_control_node` (`WmxSystemHardware`), `joint_state_broadcaster` and `diff_drive_controller` spawners, and an Isaac Sim relay |
 
 No robot is baked into any launch file. Each takes its paths as launch
@@ -260,10 +262,14 @@ title: Manipulator Control
 flowchart LR;
     A["MoveIt2 move_group"] -->|FollowJointTrajectory| B[joint_trajectory_controller];
     S["MoveIt Servo"] -->|JointTrajectory| P[joint_position_controller];
+    U["cuRoboV2 MPC"] -->|JointTrajectory| T[dynamic_trajectory_controller];
     K["/wmx/set_gripper"] -->|SetBool| R[gripper_controller];
     B -->|execution_active| P;
+    B -->|execution_active| T;
+    P <-->|stream_active| T;
     B --> C[WMX3 API];
     P --> C;
+    T --> C;
     R --> C;
     C --> D[WMX Engine];
     D --> E[Robot];
@@ -273,21 +279,26 @@ flowchart LR;
     F --> G["/joint_states"];
 ```
 
-Four nodes, each attaching to the WMX3 device itself:
+Five nodes, each attaching to the WMX3 device itself:
 
 - `joint_trajectory_controller` takes planned goals from MoveIt2 as a
   `FollowJointTrajectory` action and runs them as a WMX3 time-based C-spline.
 - `joint_position_controller` takes MoveIt Servo's streamed `JointTrajectory` and
   feeds it to a WMX3 CyclicBuffer, one cubic segment per Servo point.
+- `dynamic_trajectory_controller` takes cuRoboV2's MPC output, a full
+  `JointTrajectory` republished at 20 Hz. Each message replaces the running
+  trajectory, which is sliced every `slice_period` into a WMX3 CyclicBuffer with
+  the same acceleration and velocity limits as the Servo stream.
 - `gripper_controller` drives one WMX IO output bit from a `std_srvs/SetBool`
   service. Started only with `use_gripper:=true`.
 - `joint_state_broadcaster` publishes encoder feedback to `/joint_states`. It also
   clears amp alarms and switches the servos on when it activates.
 
-The two motion controllers interlock over
-`/moveit2_trajectory/execution_active`. While a planned goal runs,
-`joint_position_controller` aborts its stream and drops every streamed
-trajectory, so a servo command cannot fight a running trajectory. See
+The three motion controllers interlock. While a planned goal runs, JTC latches
+`/moveit2_trajectory/execution_active` and both stream controllers abort their
+stream and drop their input, so a stream cannot fight a running trajectory. The
+two stream controllers each publish a latched `stream_active` and drop their input
+while the other one streams, and JTC waits for both to be idle before a goal. See
 [doc/reference_manipulator.md](doc/reference_manipulator.md).
 
 ### Differential-drive control ([wmx_r2_differential.launch.py](wmx_r2_package/launch/wmx_r2_differential.launch.py))
@@ -332,6 +343,22 @@ joint_position_topic: /movensys_manipulator_arm_controller/joint_trajectory
 The action name must match the controller name in the MoveIt2 controllers YAML
 on the planning side. See
 [doc/reference_manipulator.md](doc/reference_manipulator.md).
+
+## cuRoboV2 integration
+
+`dynamic_trajectory_controller` subscribes to the trajectory cuRoboV2's MPC
+publishes. In `movensys-manipulator`, `curobo_node.py` publishes on the topic set
+by its `output_topic` parameter; set DTC's `joint_position_topic` to the same name:
+
+```yaml
+dynamic_trajectory_controller:
+  ros__parameters:
+    joint_position_topic: /dynamic_trajectory_controller/joint_trajectory
+```
+
+Run both with the same clock (`use_sim_time` on both or neither): DTC uses the
+message's `header.stamp` to place each replan, and ignores a stamp further than
+`max_stamp_offset` from its own clock.
 
 ## Nav2 integration
 
