@@ -1,8 +1,8 @@
 // Copyright 2026 Movensys Corporation.
 // Licensed under the MIT License. See LICENSE.txt for details.
 
-#ifndef JOINT_POSITION_STREAMER_HPP_
-#define JOINT_POSITION_STREAMER_HPP_
+#ifndef JOINT_POSITION_CONTROLLER_HPP_
+#define JOINT_POSITION_CONTROLLER_HPP_
 
 #include <atomic>
 #include <chrono>
@@ -24,11 +24,11 @@
 #include "CoreMotionApi.h"
 #include "CyclicBufferApi.h"
 
-class JointPositionStreamerApi
+class JointPositionControllerApi
 {
 public:
-  JointPositionStreamerApi(const rclcpp::Logger & logger, const std::string & deviceName);
-  ~JointPositionStreamerApi();
+  explicit JointPositionControllerApi(const rclcpp::Logger & logger);
+  ~JointPositionControllerApi();
 
   int createDevice(std::string & message);
   void closeDevice();
@@ -52,7 +52,7 @@ public:
 private:
   rclcpp::Logger logger_;
 
-  std::string deviceName_;
+  const char * deviceName_ = "joint_position_controller";
   unsigned int timeout_ = 10000;
 
   mutable std::mutex deviceMutex_;
@@ -67,13 +67,14 @@ private:
   int closeCyclicBufferLocked(std::string & message);
 };
 
-class JointPositionStreamer : public rclcpp_lifecycle::LifecycleNode
+class JointPositionController : public rclcpp_lifecycle::LifecycleNode
 {
 public:
   using CallbackReturn =
     rclcpp_lifecycle::node_interfaces::LifecycleNodeInterface::CallbackReturn;
 
-  ~JointPositionStreamer() override;
+  JointPositionController();
+  ~JointPositionController() override;
 
   CallbackReturn on_configure(const rclcpp_lifecycle::State & previous_state) override;
   CallbackReturn on_activate(const rclcpp_lifecycle::State & previous_state) override;
@@ -81,7 +82,7 @@ public:
   CallbackReturn on_cleanup(const rclcpp_lifecycle::State & previous_state) override;
   CallbackReturn on_shutdown(const rclcpp_lifecycle::State & previous_state) override;
 
-protected:
+private:
   struct JointSample
   {
     std::vector<double> position;
@@ -91,37 +92,14 @@ protected:
 
   enum class Interpolation { LINEAR, CUBIC, QUINTIC };
 
-  JointPositionStreamer(
-    const std::string & nodeName, const std::string & deviceName,
-    const std::vector<std::string> & defaultBlockTopics);
-
-  virtual void onStreamStopped(const char * /*reason*/) {}
-
-  bool startStream();
-  void stopStream(const char * reason);
-
-  bool queueSegment(const JointSample & target, double duration);
-  bool planSegment(double duration, size_t & count);
-  bool appendSegment(const JointSample & target, size_t count);
-
-  double sampleTime() const {return cycleTime_ * sampleCycles_;}
-
-  void limitAcceleration(std::vector<std::vector<double>> & samples);
-  bool settled() const;
-  void queueSettle();
-  void queueStop();
-
-  bool readPoint(
-    const trajectory_msgs::msg::JointTrajectory & traj, size_t index, JointSample & sample);
-
-  bool blocked() const {return inExecution_.load();}
-
-  std::unique_ptr<JointPositionStreamerApi> api_;
+  std::unique_ptr<JointPositionControllerApi> api_;
 
   std::vector<int64_t> jointAxes_;
   std::vector<std::string> jointNames_;
+  std::string jointPositionTopic_;
   int bufferCycles_ = 0;
   int sampleCycles_ = 0;
+  double publishPeriod_ = 0.0;
   double leadTime_ = 0.0;
   double streamTimeout_ = 0.0;
   double stopDeceleration_ = 0.0;
@@ -129,11 +107,13 @@ protected:
   std::vector<double> maxAcceleration_;
   std::string interpolationName_;
   Interpolation interpolation_ = Interpolation::CUBIC;
-  std::vector<std::string> blockTopics_;
 
   std::vector<int> axes_;
   std::map<std::string, size_t> indexByName_;
   double cycleTime_ = 0.0;
+
+  std::atomic<bool> inExecution_{false};
+  std::atomic<bool> dtcStreaming_{false};
 
   bool streaming_ = false;
   bool draining_ = false;
@@ -143,74 +123,30 @@ protected:
   std::vector<double> outVel_;
   std::chrono::steady_clock::time_point lastReceived_;
 
-  std::string nodeName_;
-
-private:
-  std::atomic<bool> inExecution_{false};
-  std::vector<bool> blockFlags_;
-
-  std::vector<rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr> blockSubs_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr execActiveSub_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr dtcStreamSub_;
+  rclcpp::Subscription<trajectory_msgs::msg::JointTrajectory>::SharedPtr jointPositionSub_;
   rclcpp::TimerBase::SharedPtr watchdogTimer_;
   rclcpp_lifecycle::LifecyclePublisher<std_msgs::msg::Bool>::SharedPtr streamActivePub_;
 
-  void setRosParameter(const std::vector<std::string> & defaultBlockTopics);
+  void setRosParameter();
   void publishStreamActive(bool active);
 
-  void blockCallback(size_t index, const std_msgs::msg::Bool::SharedPtr msg);
+  bool startStream();
+  void stopStream(const char * reason);
+  bool queueSegment(const JointSample & target, double duration);
+  void limitAcceleration(std::vector<std::vector<double>> & samples);
+  bool settled() const;
+  void queueSettle();
+  void queueStop();
+
+  bool readPoint(
+    const trajectory_msgs::msg::JointTrajectory & traj, size_t index, JointSample & sample);
+
+  void execActiveCallback(const std_msgs::msg::Bool::SharedPtr msg);
+  void dtcStreamCallback(const std_msgs::msg::Bool::SharedPtr msg);
+  void jointPositionCallback(const trajectory_msgs::msg::JointTrajectory::SharedPtr msg);
   void watchdogCallback();
 };
 
-class JointPositionController : public JointPositionStreamer
-{
-public:
-  JointPositionController();
-
-  CallbackReturn on_activate(const rclcpp_lifecycle::State & previous_state) override;
-  CallbackReturn on_deactivate(const rclcpp_lifecycle::State & previous_state) override;
-
-private:
-  std::string jointPositionTopic_;
-  double publishPeriod_ = 0.0;
-  rclcpp::Subscription<trajectory_msgs::msg::JointTrajectory>::SharedPtr jointPositionSub_;
-
-  void jointPositionCallback(const trajectory_msgs::msg::JointTrajectory::SharedPtr msg);
-};
-
-class DynamicTrajectoryController : public JointPositionStreamer
-{
-public:
-  DynamicTrajectoryController();
-
-  CallbackReturn on_activate(const rclcpp_lifecycle::State & previous_state) override;
-  CallbackReturn on_deactivate(const rclcpp_lifecycle::State & previous_state) override;
-
-protected:
-  void onStreamStopped(const char * reason) override;
-
-private:
-  struct Waypoint
-  {
-    double time = 0.0;
-    JointSample state;
-    bool hasVelocity = false;
-  };
-
-  std::string jointPositionTopic_;
-  double slicePeriod_ = 0.01;
-  double maxStampOffset_ = 1.0;
-
-  std::vector<Waypoint> trajectory_;
-  size_t segment_ = 0;
-  double tau_ = 0.0;
-  bool running_ = false;
-
-  rclcpp::Subscription<trajectory_msgs::msg::JointTrajectory>::SharedPtr jointPositionSub_;
-  rclcpp::TimerBase::SharedPtr sliceTimer_;
-
-  void jointPositionCallback(const trajectory_msgs::msg::JointTrajectory::SharedPtr msg);
-  void sliceCallback();
-  JointSample sampleAt(double t);
-  void clearTrajectory();
-};
-
-#endif  // JOINT_POSITION_STREAMER_HPP_
+#endif  // JOINT_POSITION_CONTROLLER_HPP_

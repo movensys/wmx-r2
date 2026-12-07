@@ -139,13 +139,11 @@ sizes the WMX spline buffer allocated at `configure` (channel `kSplineChannel` =
 
 ### C2. `dynamic_trajectory_controller` (DTC)
 
-`joint_position_streamer.{hpp,cpp}` holds three classes: `JointPositionStreamer` (the
-shared stream: depth regulation, per-cycle interpolation, acceleration/velocity limiter,
-CyclicBuffer, `stream_active` arbitration), and the two nodes deriving from it,
-`JointPositionController` (MoveIt Servo topic, last point) and `DynamicTrajectoryController`
-(cuRobo topic, trajectory slicer). `joint_position_controller.cpp` and
-`dynamic_trajectory_controller.cpp` contain only `main()`. In DTC the slicer calls the
-stream directly; there is no topic between the stages.
+`dynamic_trajectory_controller.{hpp,cpp}` is standalone and shares no code with JPC
+(`joint_position_controller.{hpp,cpp}`). It carries its own copy of the stream: depth
+regulation, per-cycle interpolation, acceleration/velocity limiter, CyclicBuffer and
+`stream_active` arbitration, plus the trajectory slicer. The slicer calls the stream
+directly; there is no topic between the stages.
 
 - **Stage 1 (slicer).** Holds the whole trajectory. Every `slice_period` stage 2 picks the
   next segment length from the buffer depth, and the slicer samples the trajectory at
