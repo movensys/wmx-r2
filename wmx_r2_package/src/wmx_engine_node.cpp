@@ -4,6 +4,7 @@
 #include "wmx_engine_node.hpp"
 
 #include <cinttypes>
+#include <cmath>
 
 #include "wmx_qos_compat.hpp"
 
@@ -108,6 +109,10 @@ int WmxEngineNodeApi::startEngine(std::string & message)
           }
         }
 
+        if (config_.communicationStartDelaySec > 0.0) {
+          std::this_thread::sleep_for(
+            std::chrono::duration<double>(config_.communicationStartDelaySec));
+        }
         return startCommunication(message);
       }
 
@@ -317,6 +322,14 @@ WmxEngineNode::WmxEngineNode()
   config.core = this->declare_parameter<int>("core", -1);
   config.affinityMask = this->declare_parameter<int64_t>("affinity_mask", 0);
   config.wmxParamFilePath = this->declare_parameter<std::string>("wmx_param_file_path", "");
+  config.communicationStartDelaySec = this->declare_parameter<double>(
+    "communication_start_delay_sec", config.communicationStartDelaySec);
+  if (!std::isfinite(config.communicationStartDelaySec) ||
+    config.communicationStartDelaySec < 0.0)
+  {
+    throw rclcpp::exceptions::InvalidParameterValueException(
+            "communication_start_delay_sec must be finite and non-negative");
+  }
 
   api_ = std::make_unique<WmxEngineNodeApi>(this->get_logger(), config);
 
