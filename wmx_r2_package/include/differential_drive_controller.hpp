@@ -52,7 +52,10 @@ public:
     AxisFeedback & left, AxisFeedback & right, bool & communicating,
     std::string & message);
 
-  int startVel(int axis, double omega, std::string & message);
+  // Commands both wheels in one multi-axis StartVel call so they start in the same cycle.
+  int startVelPair(
+    int leftAxis, double omegaLeft, int rightAxis, double omegaRight,
+    std::string & message);
 
 private:
   rclcpp::Logger logger_;
@@ -142,7 +145,7 @@ private:
   void publishMotorFeedback();
   void commandWheels(double omegaLeft, double omegaRight);
   void stopWheelsOnFault();
-  bool startVel(int axis, double omega);
+  bool startWheels(double omegaLeft, double omegaRight);
 
   void inverseKinematics(
     double linear, double angular, double & omegaLeft, double & omegaRight) const;

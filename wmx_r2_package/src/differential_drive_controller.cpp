@@ -146,26 +146,34 @@ int DifferentialDriveControllerApi::getStatus(
   return ErrorCode::None;
 }
 
-int DifferentialDriveControllerApi::startVel(int axis, double omega, std::string & message)
+int DifferentialDriveControllerApi::startVelPair(
+  int leftAxis, double omegaLeft, int rightAxis, double omegaRight,
+  std::string & message)
 {
   std::lock_guard<std::mutex> lock(deviceMutex_);
 
-  Velocity::VelCommand velCommand;
-  velCommand.axis = axis;
-  velCommand.profile.velocity = omega * config_.wheelScaleRadPerSecToAxisUnit;
-  velCommand.profile.type = ProfileType::T::TimeAccTrapezoidal;
-  velCommand.profile.accTimeMilliseconds = config_.accTimeMilliseconds;
-  velCommand.profile.decTimeMilliseconds = config_.decTimeMilliseconds;
+  const int axes[2] = {leftAxis, rightAxis};
+  const double omegas[2] = {omegaLeft, omegaRight};
+  Velocity::VelCommand velCommands[2];
+  for (int i = 0; i < 2; ++i) {
+    velCommands[i].axis = axes[i];
+    velCommands[i].profile.velocity = omegas[i] * config_.wheelScaleRadPerSecToAxisUnit;
+    velCommands[i].profile.type = ProfileType::T::TimeAccTrapezoidal;
+    velCommands[i].profile.accTimeMilliseconds = config_.accTimeMilliseconds;
+    velCommands[i].profile.decTimeMilliseconds = config_.decTimeMilliseconds;
+  }
 
-  const int err = cm_.velocity->StartVel(&velCommand);
+  const int err = cm_.velocity->StartVel(2, velCommands);
   if (err != ErrorCode::None) {
-    message = "Failed to move motor " + std::to_string(axis) + ". Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+    message = "Failed to move wheels " + std::to_string(leftAxis) + "/" +
+      std::to_string(rightAxis) + ". Error=" + std::to_string(err) + " (" +
+      errorToString(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
 
-  message = "Axis " + std::to_string(axis) + " running at " + std::to_string(omega);
+  message = "Axes " + std::to_string(leftAxis) + "/" + std::to_string(rightAxis) +
+    " running at " + std::to_string(omegaLeft) + "/" + std::to_string(omegaRight);
   return ErrorCode::None;
 }
 
@@ -266,8 +274,7 @@ DifferentialDriveController::CallbackReturn DifferentialDriveController::on_deac
   std::lock_guard<std::mutex> lock(driveMutex_);
 
   driveEnabled_ = false;
-  startVel(leftAxis_, 0.0);
-  startVel(rightAxis_, 0.0);
+  startWheels(0.0, 0.0);
   sentOmegaLeft_ = 0.0;
   sentOmegaRight_ = 0.0;
   sentOmegaValid_ = false;
@@ -416,11 +423,10 @@ void DifferentialDriveController::commandWheels(double omegaLeft, double omegaRi
     return;
   }
 
-  const bool okLeft = startVel(leftAxis_, omegaLeft);
-  const bool okRight = startVel(rightAxis_, omegaRight);
+  const bool ok = startWheels(omegaLeft, omegaRight);
   sentOmegaLeft_ = omegaLeft;
   sentOmegaRight_ = omegaRight;
-  sentOmegaValid_ = okLeft && okRight;
+  sentOmegaValid_ = ok;
 }
 
 void DifferentialDriveController::stopWheelsOnFault()
@@ -439,14 +445,14 @@ void DifferentialDriveController::stopWheelsOnFault()
   }
 
   sentOmegaValid_ = false;
-  startVel(leftAxis_, 0.0);
-  startVel(rightAxis_, 0.0);
+  startWheels(0.0, 0.0);
 }
 
-bool DifferentialDriveController::startVel(int axis, double omega)
+bool DifferentialDriveController::startWheels(double omegaLeft, double omegaRight)
 {
   std::string message;
-  return api_->startVel(axis, omega, message) == ErrorCode::None;
+  return api_->startVelPair(leftAxis_, omegaLeft, rightAxis_, omegaRight, message) ==
+         ErrorCode::None;
 }
 
 void DifferentialDriveController::inverseKinematics(
