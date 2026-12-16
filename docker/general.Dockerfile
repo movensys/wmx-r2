@@ -48,6 +48,13 @@ RUN apt-get update && \
       ros-${ROS_DISTRO}-moveit-task-constructor-core \
     && rm -rf /var/lib/apt/lists/*
 
+RUN apt-get update && \
+    apt-get install -y \
+      libxdp1 \
+      librte-ethdev24 \
+      dpdk \
+    && rm -rf /var/lib/apt/lists/*
+
 ARG HOST_USER_UID=1000
 ARG HOST_USER_GID=1000
 RUN existing_user=$(getent passwd ${HOST_USER_UID} | cut -d: -f1); \
