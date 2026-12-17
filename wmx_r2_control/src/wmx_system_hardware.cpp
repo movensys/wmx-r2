@@ -28,15 +28,21 @@ using wmx3Api::EngineState;
 using wmx3Api::ErrorCode;
 using wmx3Api::ProfileType;
 using wmx3Api::Velocity;
+using wmx3Api::WMX3Api;
 
 namespace
 {
 constexpr double kCmdEpsilon = 1e-9;
 
+template<typename Api>
 std::string errorToString(int err)
 {
   char errString[256] = {};
-  CoreMotion::ErrorToString(err, errString, sizeof(errString));
+  const int result = Api::ErrorToString(err, errString, sizeof(errString));
+  if (result != 0 || errString[0] == '\0') {
+    return "Unknown WMX error";
+  }
+  errString[sizeof(errString) - 1] = '\0';
   return errString;
 }
 }  // namespace
@@ -65,7 +71,7 @@ int WmxSystemHardwareApi::createDevice(std::string & message)
     }
     if (err != ErrorCode::StartProcessLockError) {
       message = "Failed to attach to device. Error=" + std::to_string(err) +
-        " (" + errorToString(err) + ")";
+        " (" + errorToString<WMX3Api>(err) + ")";
       RCLCPP_FATAL(logger_, "%s", message.c_str());
       return err;
     }
@@ -85,7 +91,7 @@ int WmxSystemHardwareApi::createDevice(std::string & message)
   err = wmx3Lib_.SetDeviceName(config_.deviceName.c_str());
   if (err != ErrorCode::None) {
     message = "Failed to name the device '" + config_.deviceName + "'. Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<WMX3Api>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     // The device exists but is unnamed: close it so the next attempt starts clean.
     wmx3Lib_.CloseDevice();
@@ -106,7 +112,8 @@ void WmxSystemHardwareApi::closeDevice()
   const int err = wmx3Lib_.CloseDevice();
   if (err != ErrorCode::None) {
     RCLCPP_ERROR(
-      logger_, "Failed to close WMX device. Error=%d (%s)", err, errorToString(err).c_str());
+      logger_, "Failed to close WMX device. Error=%d (%s)",
+      err, errorToString<WMX3Api>(err).c_str());
   } else {
     RCLCPP_INFO(logger_, "WMX device closed");
   }
@@ -119,7 +126,7 @@ int WmxSystemHardwareApi::importAndSetAll(const std::string & path, std::string 
   const int err = cm_.config->ImportAndSetAll(const_cast<char *>(path.c_str()));
   if (err != ErrorCode::None) {
     message = "Failed to import WMX params from " + path + ". Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<CoreMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -141,7 +148,8 @@ int WmxSystemHardwareApi::getStatus(
   CoreMotionStatus status;
   const int err = cm_.GetStatus(&status);
   if (err != ErrorCode::None) {
-    message = "GetStatus failed. Error=" + std::to_string(err) + " (" + errorToString(err) + ")";
+    message = "GetStatus failed. Error=" + std::to_string(err) +
+      " (" + errorToString<CoreMotion>(err) + ")";
     return err;
   }
 
@@ -175,7 +183,7 @@ int WmxSystemHardwareApi::startVel(int axis, double omega, std::string & message
   const int err = cm_.velocity->StartVel(&command);
   if (err != ErrorCode::None) {
     message = "StartVel failed on axis " + std::to_string(axis) + ". Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<CoreMotion>(err) + ")";
     return err;
   }
 
@@ -190,7 +198,7 @@ int WmxSystemHardwareApi::stop(int axis, std::string & message)
   const int err = cm_.motion->Stop(axis);
   if (err != ErrorCode::None) {
     message = "Stop failed on axis " + std::to_string(axis) + ". Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<CoreMotion>(err) + ")";
     return err;
   }
 
@@ -224,7 +232,7 @@ int WmxSystemHardwareApi::waitForMotionComplete(
   if (err != ErrorCode::None) {
     message = "Axes did not reach motion complete within " +
       std::to_string(timeoutMilliseconds) + " ms. Error=" + std::to_string(err) +
-      " (" + errorToString(err) + ")";
+      " (" + errorToString<CoreMotion>(err) + ")";
     return err;
   }
 
@@ -239,7 +247,8 @@ int WmxSystemHardwareApi::setServoOn(int axis, int newStatus, std::string & mess
   const int err = cm_.axisControl->SetServoOn(axis, newStatus, servoOnTimeout_);
   if (err != ErrorCode::None) {
     message = "Failed to servo-" + std::string(newStatus ? "on" : "off") + " axis " +
-      std::to_string(axis) + ". Error=" + std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(axis) + ". Error=" + std::to_string(err) +
+      " (" + errorToString<CoreMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -255,7 +264,7 @@ int WmxSystemHardwareApi::clearAmpAlarm(int axis, std::string & message)
   const int err = cm_.axisControl->ClearAmpAlarm(axis);
   if (err != ErrorCode::None) {
     message = "Failed to clear the amp alarm on axis " + std::to_string(axis) + ". Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<CoreMotion>(err) + ")";
     RCLCPP_WARN(logger_, "%s", message.c_str());
     return err;
   }

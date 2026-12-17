@@ -10,7 +10,11 @@
 #include <functional>
 #include <vector>
 
+#include "wmx_error_to_string.hpp"
+
 using std::placeholders::_1;
+
+using wmx_r2_package::errorToString;
 
 using wmx3Api::CoreMotion;
 using wmx3Api::CoreMotionAxisStatus;
@@ -20,19 +24,13 @@ using wmx3Api::EngineState;
 using wmx3Api::ErrorCode;
 using wmx3Api::ProfileType;
 using wmx3Api::Velocity;
+using wmx3Api::WMX3Api;
 
 namespace
 {
 std::chrono::nanoseconds periodFromRate(int rate)
 {
   return std::chrono::nanoseconds(static_cast<int64_t>(1e9 / static_cast<double>(rate)));
-}
-
-std::string errorToString(int err)
-{
-  char errString[256] = {};
-  CoreMotion::ErrorToString(err, errString, sizeof(errString));
-  return errString;
 }
 
 bool parseWheelVelocityUnit(const std::string & unit, double & scaleRadPerSecToAxisUnit)
@@ -75,7 +73,7 @@ int DifferentialDriveControllerApi::createDevice(std::string & message)
       message = "Failed to attach to device (lock busy). Is the engine communicating?";
     } else {
       message = "Failed to attach to device. Error=" + std::to_string(err) +
-        " (" + errorToString(err) + ")";
+        " (" + errorToString<WMX3Api>(err) + ")";
     }
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
@@ -84,7 +82,7 @@ int DifferentialDriveControllerApi::createDevice(std::string & message)
   err = wmx3Lib_.SetDeviceName(deviceName_);
   if (err != ErrorCode::None) {
     message = "Failed to name the device '" + std::string(deviceName_) + "'. Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<WMX3Api>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     wmx3Lib_.CloseDevice();
     return err;
@@ -103,7 +101,8 @@ void DifferentialDriveControllerApi::closeDevice()
 
   const int err = wmx3Lib_.CloseDevice();
   if (err != ErrorCode::None) {
-    RCLCPP_ERROR(logger_, "Failed to close device. Error=%d (%s)", err, errorToString(err).c_str());
+    RCLCPP_ERROR(
+      logger_, "Failed to close device. Error=%d (%s)", err, errorToString<WMX3Api>(err).c_str());
     return;
   }
 
@@ -131,7 +130,8 @@ int DifferentialDriveControllerApi::getStatus(
   CoreMotionStatus status;
   const int err = cm_.GetStatus(&status);
   if (err != ErrorCode::None) {
-    message = "GetStatus failed. Error=" + std::to_string(err) + " (" + errorToString(err) + ")";
+    message = "GetStatus failed. Error=" + std::to_string(err) +
+      " (" + errorToString<CoreMotion>(err) + ")";
     return err;
   }
 
@@ -160,7 +160,7 @@ int DifferentialDriveControllerApi::startVel(int axis, double omega, std::string
   const int err = cm_.velocity->StartVel(&velCommand);
   if (err != ErrorCode::None) {
     message = "Failed to move motor " + std::to_string(axis) + ". Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<CoreMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }

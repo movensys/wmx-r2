@@ -7,12 +7,17 @@
 
 #include <chrono>
 
+#include "wmx_error_to_string.hpp"
+
 using std::placeholders::_1;
 using std::placeholders::_2;
+
+using wmx_r2_package::errorToString;
 
 using wmx3Api::DeviceType;
 using wmx3Api::ErrorCode;
 using wmx3Api::IO;
+using wmx3Api::WMX3Api;
 
 namespace
 {
@@ -20,13 +25,6 @@ constexpr int32_t kCr3aGripperPowerByte = 28;
 constexpr int32_t kCr3aGripperPowerValue = 113;
 constexpr int32_t kCr3aGripperSenseByte = 0;
 constexpr int32_t kCr3aGripperSenseBit = 1;
-
-std::string errorToString(int err)
-{
-  char errString[256] = {};
-  IO::ErrorToString(err, errString, sizeof(errString));
-  return errString;
-}
 }  // namespace
 
 GripperControllerApi::GripperControllerApi(const rclcpp::Logger & logger)
@@ -49,7 +47,7 @@ int GripperControllerApi::createDevice(std::string & message)
       message = "Failed to attach to device (lock busy). Is the engine communicating?";
     } else {
       message = "Failed to attach to device. Error=" + std::to_string(err) +
-        " (" + errorToString(err) + ")";
+        " (" + errorToString<WMX3Api>(err) + ")";
     }
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
@@ -58,7 +56,7 @@ int GripperControllerApi::createDevice(std::string & message)
   err = wmx3Lib_.SetDeviceName(deviceName_);
   if (err != ErrorCode::None) {
     message = "Failed to name the device '" + std::string(deviceName_) + "'. Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<WMX3Api>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     wmx3Lib_.CloseDevice();
     return err;
@@ -77,7 +75,8 @@ void GripperControllerApi::closeDevice()
 
   const int err = wmx3Lib_.CloseDevice();
   if (err != ErrorCode::None) {
-    RCLCPP_ERROR(logger_, "Failed to close device. Error=%d (%s)", err, errorToString(err).c_str());
+    RCLCPP_ERROR(
+      logger_, "Failed to close device. Error=%d (%s)", err, errorToString<WMX3Api>(err).c_str());
     return;
   }
 
@@ -93,7 +92,7 @@ int GripperControllerApi::setOutBit(
   if (err != ErrorCode::None) {
     message = "SetOutBit failed. addr=" + std::to_string(addr) + " bit=" + std::to_string(bit) +
       " data=" + std::to_string(data) + ". Error=" + std::to_string(err) +
-      " (" + errorToString(err) + ")";
+      " (" + errorToString<IO>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -110,7 +109,7 @@ int GripperControllerApi::setOutByte(int32_t addr, uint8_t data, std::string & m
   const int err = io_.SetOutByte(addr, data);
   if (err != ErrorCode::None) {
     message = "SetOutByte failed. addr=" + std::to_string(addr) + " data=" +
-      std::to_string(data) + ". Error=" + std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(data) + ". Error=" + std::to_string(err) + " (" + errorToString<IO>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -126,7 +125,7 @@ int GripperControllerApi::getOutByte(int32_t addr, uint8_t & data, std::string &
   const int err = io_.GetOutByte(addr, &data);
   if (err != ErrorCode::None) {
     message = "GetOutByte failed. addr=" + std::to_string(addr) + ". Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<IO>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -143,7 +142,7 @@ int GripperControllerApi::getInBit(
   const int err = io_.GetInBit(addr, bit, &data);
   if (err != ErrorCode::None) {
     message = "GetInBit failed. addr=" + std::to_string(addr) + " bit=" + std::to_string(bit) +
-      ". Error=" + std::to_string(err) + " (" + errorToString(err) + ")";
+      ". Error=" + std::to_string(err) + " (" + errorToString<IO>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }

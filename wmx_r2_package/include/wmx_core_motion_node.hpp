@@ -74,8 +74,6 @@ private:
     rclcpp::Time deadline;
   };
 
-  std::string errorToString(int err);
-
   rclcpp::Logger logger_;
   Config config_;
 

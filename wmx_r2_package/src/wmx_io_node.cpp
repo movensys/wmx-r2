@@ -3,26 +3,24 @@
 
 #include "wmx_io_node.hpp"
 
+#include "wmx_error_to_string.hpp"
+
 using std::placeholders::_1;
 using std::placeholders::_2;
+
+using wmx_r2_package::errorToString;
 
 using wmx3Api::DeviceType;
 using wmx3Api::ErrorCode;
 using wmx3Api::IO;
+using wmx3Api::WMX3Api;
 
 namespace
 {
-std::string errorToString(int err)
-{
-  char errString[256] = {};
-  IO::ErrorToString(err, errString, sizeof(errString));
-  return errString;
-}
-
 std::string failureText(const std::string & call, const std::string & where, int err)
 {
   return call + " failed " + where + ". Error=" + std::to_string(err) +
-         " (" + errorToString(err) + ")";
+         " (" + errorToString<IO>(err) + ")";
 }
 }  // namespace
 
@@ -44,7 +42,7 @@ int WmxIoNodeApi::createDevice(std::string & message)
       message = "Failed to attach to device (lock busy). Is the engine started?";
     } else {
       message = "Failed to attach to device. Error=" + std::to_string(err) +
-        " (" + errorToString(err) + ")";
+        " (" + errorToString<WMX3Api>(err) + ")";
     }
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
@@ -53,7 +51,7 @@ int WmxIoNodeApi::createDevice(std::string & message)
   err = wmx3Lib_.SetDeviceName(deviceName_);
   if (err != ErrorCode::None) {
     message = "Failed to name the device '" + std::string(deviceName_) + "'. Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<WMX3Api>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     wmx3Lib_.CloseDevice();
     return err;
@@ -70,7 +68,8 @@ void WmxIoNodeApi::closeDevice()
 {
   const int err = wmx3Lib_.CloseDevice();
   if (err != ErrorCode::None) {
-    RCLCPP_ERROR(logger_, "Failed to close device. Error=%d (%s)", err, errorToString(err).c_str());
+    RCLCPP_ERROR(
+      logger_, "Failed to close device. Error=%d (%s)", err, errorToString<WMX3Api>(err).c_str());
   } else {
     RCLCPP_INFO(logger_, "Device closed");
   }
