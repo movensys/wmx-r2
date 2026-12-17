@@ -7,8 +7,12 @@
 #include <chrono>
 #include <cmath>
 
+#include "wmx_error_to_string.hpp"
+
 using std::placeholders::_1;
 using namespace std::chrono_literals;
+
+using wmx_r2_package::errorToString;
 
 using wmx3Api::CoreMotion;
 using wmx3Api::CoreMotionStatus;
@@ -19,26 +23,15 @@ using wmx3Api::CyclicBufferMultiAxisStatus;
 using wmx3Api::CyclicBufferState;
 using wmx3Api::DeviceType;
 using wmx3Api::ErrorCode;
+using wmx3Api::WMX3Api;
 
 namespace
 {
-std::string errorToString(int err)
-{
-  char errString[256] = {};
-  if (err >= wmx3Api::CyclicBufferErrorCode::CreateBufferFailed &&
-    err < wmx3Api::CyclicBufferErrorCode::CreateBufferFailed + 0x1000)
-  {
-    CyclicBuffer::ErrorToString(err, errString, sizeof(errString));
-  } else {
-    CoreMotion::ErrorToString(err, errString, sizeof(errString));
-  }
-  return errString;
-}
-
+template<typename Api>
 std::string failure(const char * what, int err)
 {
   return std::string(what) + " failed. Error=" + std::to_string(err) + " (" +
-         errorToString(err) + ")";
+         errorToString<Api>(err) + ")";
 }
 
 const char * stateToString(CyclicBufferState::T state)
@@ -77,7 +70,7 @@ int JointPositionControllerApi::createDevice(std::string & message)
       message = "Failed to attach to device (lock busy). Is the engine communicating?";
     } else {
       message = "Failed to attach to device. Error=" + std::to_string(err) +
-        " (" + errorToString(err) + ")";
+        " (" + errorToString<WMX3Api>(err) + ")";
     }
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
@@ -86,7 +79,7 @@ int JointPositionControllerApi::createDevice(std::string & message)
   err = wmx3Lib_.SetDeviceName(deviceName_);
   if (err != ErrorCode::None) {
     message = "Failed to name the device '" + std::string(deviceName_) + "'. Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<WMX3Api>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     wmx3Lib_.CloseDevice();
     return err;
@@ -109,7 +102,8 @@ void JointPositionControllerApi::closeDevice()
 
   const int err = wmx3Lib_.CloseDevice();
   if (err != ErrorCode::None) {
-    RCLCPP_ERROR(logger_, "Failed to close device. Error=%d (%s)", err, errorToString(err).c_str());
+    RCLCPP_ERROR(
+      logger_, "Failed to close device. Error=%d (%s)", err, errorToString<WMX3Api>(err).c_str());
     return;
   }
 
@@ -161,7 +155,7 @@ int JointPositionControllerApi::getStatus(
   CoreMotionStatus status;
   const int err = cm_.GetStatus(&status);
   if (err != ErrorCode::None) {
-    message = failure("GetStatus", err);
+    message = failure<CoreMotion>("GetStatus", err);
     return err;
   }
 
@@ -197,7 +191,7 @@ int JointPositionControllerApi::openCyclicBuffer(unsigned int numOfCycles, std::
 
   const int err = cyc_.OpenCyclicBuffer(&axisSel_, numOfCycles);
   if (err != ErrorCode::None) {
-    message = failure("OpenCyclicBuffer", err);
+    message = failure<CyclicBuffer>("OpenCyclicBuffer", err);
     return err;
   }
 
@@ -211,7 +205,7 @@ int JointPositionControllerApi::execute(std::string & message)
 
   const int err = cyc_.Execute(&axisSel_);
   if (err != ErrorCode::None) {
-    message = failure("Execute", err);
+    message = failure<CyclicBuffer>("Execute", err);
     return err;
   }
   return ErrorCode::None;
@@ -239,7 +233,7 @@ int JointPositionControllerApi::addCommand(
 
   const int err = cyc_.AddCommand(&axisSel_, cmds.data(), static_cast<int>(cmds.size()));
   if (err != ErrorCode::None) {
-    message = failure("AddCommand", err);
+    message = failure<CyclicBuffer>("AddCommand", err);
     return err;
   }
   return ErrorCode::None;
@@ -254,7 +248,7 @@ int JointPositionControllerApi::getCyclicBufferStatus(
   CyclicBufferMultiAxisStatus status;
   const int err = cyc_.GetStatus(&axisSel_, &status);
   if (err != ErrorCode::None) {
-    message = failure("GetStatus", err);
+    message = failure<CyclicBuffer>("GetStatus", err);
     return err;
   }
 
@@ -286,7 +280,7 @@ int JointPositionControllerApi::abort(std::string & message)
 
   const int err = cyc_.Abort(&axisSel_);
   if (err != ErrorCode::None) {
-    message = failure("Abort", err);
+    message = failure<CyclicBuffer>("Abort", err);
     return err;
   }
   return ErrorCode::None;
@@ -307,7 +301,7 @@ int JointPositionControllerApi::closeCyclicBufferLocked(std::string & message)
   const int err = cyc_.CloseCyclicBuffer(&axisSel_);
   bufferOpen_ = false;
   if (err != ErrorCode::None) {
-    message = failure("CloseCyclicBuffer", err);
+    message = failure<CyclicBuffer>("CloseCyclicBuffer", err);
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }

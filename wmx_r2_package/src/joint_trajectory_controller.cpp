@@ -8,14 +8,19 @@
 #include <sstream>
 #include <thread>
 
+#include "wmx_error_to_string.hpp"
+
 using std::placeholders::_1;
 using std::placeholders::_2;
+
+using wmx_r2_package::errorToString;
 
 using wmx3Api::AdvancedMotion;
 using wmx3Api::CoreMotion;
 using wmx3Api::CoreMotionStatus;
 using wmx3Api::DeviceType;
 using wmx3Api::ErrorCode;
+using wmx3Api::WMX3Api;
 
 namespace
 {
@@ -29,13 +34,6 @@ struct ScopeExit
   std::function<void()> fn;
   ~ScopeExit() {fn();}
 };
-
-std::string errorToString(int err)
-{
-  char errString[256] = {};
-  AdvancedMotion::ErrorToString(err, errString, sizeof(errString));
-  return errString;
-}
 }  // namespace
 
 JointTrajectoryControllerApi::JointTrajectoryControllerApi(const rclcpp::Logger & logger)
@@ -58,7 +56,7 @@ int JointTrajectoryControllerApi::createDevice(std::string & message)
       message = "Failed to attach to device (lock busy). Is the engine communicating?";
     } else {
       message = "Failed to attach to device. Error=" + std::to_string(err) +
-        " (" + errorToString(err) + ")";
+        " (" + errorToString<WMX3Api>(err) + ")";
     }
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
@@ -67,7 +65,7 @@ int JointTrajectoryControllerApi::createDevice(std::string & message)
   err = wmx3Lib_.SetDeviceName(deviceName_);
   if (err != ErrorCode::None) {
     message = "Failed to name the device '" + std::string(deviceName_) + "'. Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<WMX3Api>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     wmx3Lib_.CloseDevice();
     return err;
@@ -95,7 +93,8 @@ void JointTrajectoryControllerApi::closeDevice()
 
   const int err = wmx3Lib_.CloseDevice();
   if (err != ErrorCode::None) {
-    RCLCPP_ERROR(logger_, "Failed to close device. Error=%d (%s)", err, errorToString(err).c_str());
+    RCLCPP_ERROR(
+      logger_, "Failed to close device. Error=%d (%s)", err, errorToString<WMX3Api>(err).c_str());
     return;
   }
 
@@ -108,7 +107,7 @@ int JointTrajectoryControllerApi::createSplineBuffer(std::string & message)
   if (err != ErrorCode::None) {
     message = "Failed to create the spline buffer on channel " +
       std::to_string(kSplineChannel) + ". Error=" + std::to_string(err) +
-      " (" + errorToString(err) + ")";
+      " (" + errorToString<AdvancedMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -123,7 +122,8 @@ void JointTrajectoryControllerApi::freeSplineBuffer()
   const int err = am_.advMotion->FreeSplineBuffer(kSplineChannel);
   if (err != ErrorCode::None) {
     RCLCPP_ERROR(
-      logger_, "Failed to free the spline buffer. Error=%d (%s)", err, errorToString(err).c_str());
+      logger_, "Failed to free the spline buffer. Error=%d (%s)",
+      err, errorToString<AdvancedMotion>(err).c_str());
   }
 }
 
@@ -208,7 +208,7 @@ int JointTrajectoryControllerApi::startCSplinePos(
     splinePoints_.data(), splineTimesMs_.data());
   if (err != ErrorCode::None) {
     message = "StartCSplinePos failed. Error=" + std::to_string(err) +
-      " (" + errorToString(err) + ")";
+      " (" + errorToString<AdvancedMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -226,7 +226,8 @@ int JointTrajectoryControllerApi::getInPos(bool & inPos, std::string & message)
   CoreMotionStatus status;
   const int err = cm_.GetStatus(&status);
   if (err != ErrorCode::None) {
-    message = "GetStatus failed. Error=" + std::to_string(err) + " (" + errorToString(err) + ")";
+    message = "GetStatus failed. Error=" + std::to_string(err) +
+      " (" + errorToString<CoreMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -249,7 +250,8 @@ int JointTrajectoryControllerApi::getIdle(bool & idle, std::string & message)
   CoreMotionStatus status;
   const int err = cm_.GetStatus(&status);
   if (err != ErrorCode::None) {
-    message = "GetStatus failed. Error=" + std::to_string(err) + " (" + errorToString(err) + ")";
+    message = "GetStatus failed. Error=" + std::to_string(err) +
+      " (" + errorToString<CoreMotion>(err) + ")";
     return err;
   }
 
@@ -269,14 +271,16 @@ int JointTrajectoryControllerApi::stop(std::string & message)
 
   int err = cm_.motion->Stop(&axisSel_);
   if (err != ErrorCode::None) {
-    message = "Stop failed. Error=" + std::to_string(err) + " (" + errorToString(err) + ")";
+    message = "Stop failed. Error=" + std::to_string(err) +
+      " (" + errorToString<CoreMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
 
   err = cm_.motion->Wait(&axisSel_);
   if (err != ErrorCode::None) {
-    message = "Wait failed. Error=" + std::to_string(err) + " (" + errorToString(err) + ")";
+    message = "Wait failed. Error=" + std::to_string(err) +
+      " (" + errorToString<CoreMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }

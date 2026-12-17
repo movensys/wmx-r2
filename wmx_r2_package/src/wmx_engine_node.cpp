@@ -6,10 +6,16 @@
 #include <cinttypes>
 #include <cmath>
 
+#include "wmx_error_to_string.hpp"
 #include "wmx_qos_compat.hpp"
 
 using std::placeholders::_1;
 using std::placeholders::_2;
+
+using wmx_r2_package::errorToString;
+
+using wmx3Api::CoreMotion;
+using wmx3Api::WMX3Api;
 
 namespace
 {
@@ -36,13 +42,6 @@ WmxEngineNodeApi::~WmxEngineNodeApi()
   std::string message;
   stopCommunication(message);
   stopEngine(message);
-}
-
-std::string WmxEngineNodeApi::errorToString(int err)
-{
-  char errString[256] = {};
-  wmx3Lib_.ErrorToString(err, errString, sizeof(errString));
-  return errString;
 }
 
 bool WmxEngineNodeApi::isEngineStarted()
@@ -125,16 +124,16 @@ int WmxEngineNodeApi::startEngine(std::string & message)
     } else if (err == wmx3Api::ErrorCode::SetDeviceNameTimeout) {
       RCLCPP_WARN(
         logger_, "Failed to name the device '%s' (attempt %d/%d). Error=%d (%s)",
-        deviceName_, attempt + 1, maxRetries_, err, errorToString(err).c_str());
+        deviceName_, attempt + 1, maxRetries_, err, errorToString<WMX3Api>(err).c_str());
     } else {
       RCLCPP_WARN(
         logger_, "Failed to create device (attempt %d/%d). Error=%d (%s)",
-        attempt + 1, maxRetries_, err, errorToString(err).c_str());
+        attempt + 1, maxRetries_, err, errorToString<WMX3Api>(err).c_str());
     }
   }
 
   message = "Failed to create device after " + std::to_string(maxRetries_) +
-    " attempts. Error=" + std::to_string(err) + " (" + errorToString(err) + ")";
+    " attempts. Error=" + std::to_string(err) + " (" + errorToString<WMX3Api>(err) + ")";
   RCLCPP_ERROR(logger_, "%s", message.c_str());
   return err;
 }
@@ -155,7 +154,7 @@ int WmxEngineNodeApi::stopEngine(std::string & message)
   if (err != wmx3Api::ErrorCode::None) {
     stopError = err;
     message = "Failed to stop engine. Error=" + std::to_string(err) +
-      " (" + errorToString(err) + ")";
+      " (" + errorToString<WMX3Api>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
   } else {
     message = "Engine stopped";
@@ -171,8 +170,9 @@ int WmxEngineNodeApi::stopEngine(std::string & message)
       message += " ";
     }
     message += "Failed to close device. Error=" + std::to_string(err) +
-      " (" + errorToString(err) + ")";
-    RCLCPP_ERROR(logger_, "Failed to close device. Error=%d (%s)", err, errorToString(err).c_str());
+      " (" + errorToString<WMX3Api>(err) + ")";
+    RCLCPP_ERROR(
+      logger_, "Failed to close device. Error=%d (%s)", err, errorToString<WMX3Api>(err).c_str());
   } else {
     RCLCPP_INFO(logger_, "Device closed");
   }
@@ -193,7 +193,7 @@ int WmxEngineNodeApi::startCommunication(std::string & message)
   const int err = wmx3Lib_.StartCommunication(timeout_);
   if (err != wmx3Api::ErrorCode::None) {
     message = "Failed to start communication. Error=" + std::to_string(err) +
-      " (" + errorToString(err) + ")";
+      " (" + errorToString<WMX3Api>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
   } else {
     message = "Communication started";
@@ -216,7 +216,7 @@ int WmxEngineNodeApi::stopCommunication(std::string & message)
   const int err = wmx3Lib_.StopCommunication(timeout_);
   if (err != wmx3Api::ErrorCode::None) {
     message = "Failed to stop communication. Error=" + std::to_string(err) +
-      " (" + errorToString(err) + ")";
+      " (" + errorToString<WMX3Api>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
   } else {
     message = "Communication stopped";
@@ -241,7 +241,7 @@ int WmxEngineNodeApi::importAndSetAll(const std::string & path, std::string & me
 
   if (err != wmx3Api::ErrorCode::None) {
     message = "Failed to load params from " + path + ". Error=" + std::to_string(err) +
-      " (" + errorToString(err) + ")";
+      " (" + errorToString<CoreMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -270,7 +270,7 @@ int WmxEngineNodeApi::getAxisParam(
 
   if (err != wmx3Api::ErrorCode::None) {
     message = "Failed to read axis params. Error=" + std::to_string(err) +
-      " (" + errorToString(err) + ")";
+      " (" + errorToString<CoreMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -306,7 +306,7 @@ int WmxEngineNodeApi::getEngineStatus(std::string & message)
   const int err = wmx3Lib_.GetEngineStatus(&engineStatus);
   if (err != wmx3Api::ErrorCode::None) {
     message = "Failed to read engine status. Error=" + std::to_string(err) +
-      " (" + errorToString(err) + ")";
+      " (" + errorToString<WMX3Api>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
