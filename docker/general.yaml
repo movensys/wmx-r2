@@ -37,6 +37,7 @@ services:
       - ${WMX3_SDK_PATH}:/opt/wmx3:rw
       - /etc/eni:/etc/eni:ro
       - /usr/local/share/.shm:/usr/local/share/.shm:rw
+      - /etc/eni:/etc/eni:ro
       - ${CYCLONEDDS_DIR}:/home/admin/workspaces/cyclonedds.xml:ro
       - /etc/localtime:/etc/localtime:ro
       - /tmp/.X11-unix:/tmp/.X11-unix
