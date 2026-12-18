@@ -9,13 +9,17 @@
 #include <chrono>
 #include <cmath>
 
+#include "wmx_error_to_string.hpp"
 #include "wmx_qos_compat.hpp"
 
 using std::placeholders::_1;
 using std::placeholders::_2;
 
+using wmx_r2_package::errorToString;
+
 using wmx3Api::DeviceType;
 using wmx3Api::ErrorCode;
+using wmx3Api::WMX3Api;
 using wmx3Api::coordinate::CartesianPose;
 using wmx3Api::kinematics::Kinematics;
 using wmx3Api::kinematics::PTPParam;
@@ -33,17 +37,11 @@ constexpr int32_t kTargetPose = 1;
 constexpr int32_t kPathPtp = 0;
 constexpr int32_t kPathLine = 1;
 
-std::string errorToString(int err)
-{
-  char errString[256] = {};
-  Kinematics::ErrorToString(err, errString, sizeof(errString));
-  return errString;
-}
-
+template<typename Api>
 std::string failureText(const std::string & call, const std::string & where, int err)
 {
   return call + " failed. " + where + " Error=" + std::to_string(err) +
-         " (" + errorToString(err) + ")";
+         " (" + errorToString<Api>(err) + ")";
 }
 
 std::string robotIdText(int32_t robotId)
@@ -176,7 +174,7 @@ int WmxRobotOptionNodeApi::createDevice(std::string & message)
       message = "Failed to attach to device (lock busy). Is the engine communicating?";
     } else {
       message = "Failed to attach to device. Error=" + std::to_string(err) +
-        " (" + errorToString(err) + ")";
+        " (" + errorToString<WMX3Api>(err) + ")";
     }
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
@@ -185,7 +183,7 @@ int WmxRobotOptionNodeApi::createDevice(std::string & message)
   err = wmx3Lib_.SetDeviceName(deviceName_);
   if (err != ErrorCode::None) {
     message = "Failed to name the device '" + std::string(deviceName_) + "'. Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<WMX3Api>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     wmx3Lib_.CloseDevice();
     return err;
@@ -205,7 +203,8 @@ void WmxRobotOptionNodeApi::closeDevice()
 
   const int err = wmx3Lib_.CloseDevice();
   if (err != ErrorCode::None) {
-    RCLCPP_ERROR(logger_, "Failed to close device. Error=%d (%s)", err, errorToString(err).c_str());
+    RCLCPP_ERROR(
+      logger_, "Failed to close device. Error=%d (%s)", err, errorToString<WMX3Api>(err).c_str());
   } else {
     RCLCPP_INFO(logger_, "Device closed");
   }
@@ -282,7 +281,7 @@ int WmxRobotOptionNodeApi::setRobotParam(
     robot_.mRobotConfig.ImportParamURDF(paramFile.c_str(), robotId, robotMotionParam_) :
     robot_.mRobotConfig.ImportParamXML(paramFile.c_str(), robotMotionParam_);
   if (err != ErrorCode::None) {
-    message = failureText(
+    message = failureText<WMX3Api>(
       isUrdf ? "ImportParamURDF" : "ImportParamXML", "file=" + paramFile, err);
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
@@ -290,7 +289,7 @@ int WmxRobotOptionNodeApi::setRobotParam(
 
   err = robot_.mKinematics.SetRobotParam(robotMotionParam_.robotParam);
   if (err != ErrorCode::None) {
-    message = failureText("SetRobotParam", "file=" + paramFile, err);
+    message = failureText<Kinematics>("SetRobotParam", "file=" + paramFile, err);
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -316,7 +315,7 @@ int WmxRobotOptionNodeApi::releaseRobot(int32_t robotId, std::string & message)
 
   err = robot_.mKinematics.ReleaseRobot(robotId);
   if (err != ErrorCode::None) {
-    message = failureText("ReleaseRobot", robotIdText(robotId), err);
+    message = failureText<Kinematics>("ReleaseRobot", robotIdText(robotId), err);
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -364,7 +363,7 @@ int WmxRobotOptionNodeApi::updateRobotStatusLocked(
   for (int i = 0; i < wmx3Api::RobotStatus::ErrorBit::ERROR_BIT_SIZE; ++i) {
     if (((readBits >> i) & 0x01) && errorCode[i] != ErrorCode::None) {
       err = errorCode[i];
-      message = failureText("UpdateRobotStatus", "bit=" + std::to_string(i), err);
+      message = failureText<Kinematics>("UpdateRobotStatus", "bit=" + std::to_string(i), err);
       break;
     }
   }
@@ -446,14 +445,14 @@ int WmxRobotOptionNodeApi::startMotion(
           wmx3Api::TrajectoryMotionParam::TrajectoryLineMotionParam(
             profile, destination, isToolFrameDisplacement));
         if (err != ErrorCode::None) {
-          message = failureText("SetMotion", robotIdText(robotId) + " line", err);
+          message = failureText<Kinematics>("SetMotion", robotIdText(robotId) + " line", err);
           RCLCPP_ERROR(logger_, "%s", message.c_str());
           return err;
         }
 
         err = robot_.mKinematics.StartMotion(robotId);
         if (err != ErrorCode::None) {
-          message = failureText("StartMotion", robotIdText(robotId), err);
+          message = failureText<Kinematics>("StartMotion", robotIdText(robotId), err);
           RCLCPP_ERROR(logger_, "%s", message.c_str());
           robot_.mKinematics.ClearMotion(robotId);
           return err;
@@ -490,7 +489,7 @@ int WmxRobotOptionNodeApi::startMotion(
         }
 
         if (err != ErrorCode::None) {
-          message = failureText(
+          message = failureText<Kinematics>(
             wmxCall, robotIdText(robotId) + " mode=" + std::to_string(mode), err);
           RCLCPP_ERROR(logger_, "%s", message.c_str());
           return err;
@@ -524,7 +523,7 @@ int WmxRobotOptionNodeApi::stopMotion(int32_t robotId, std::string & message)
 
   err = robot_.mKinematics.StopMotion(robotId);
   if (err != ErrorCode::None) {
-    message = failureText("StopMotion", robotIdText(robotId), err);
+    message = failureText<Kinematics>("StopMotion", robotIdText(robotId), err);
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -545,7 +544,7 @@ int WmxRobotOptionNodeApi::clearMotionError(int32_t robotId, std::string & messa
 
   err = robot_.mKinematics.ClearMotionError(robotId);
   if (err != ErrorCode::None) {
-    message = failureText("ClearMotionError", robotIdText(robotId), err);
+    message = failureText<Kinematics>("ClearMotionError", robotIdText(robotId), err);
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -566,7 +565,7 @@ int WmxRobotOptionNodeApi::eStop(int32_t robotId, std::string & message)
 
   err = robot_.mKinematics.EStop(robotId);
   if (err != ErrorCode::None) {
-    message = failureText("EStop", robotIdText(robotId), err);
+    message = failureText<Kinematics>("EStop", robotIdText(robotId), err);
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -587,7 +586,7 @@ int WmxRobotOptionNodeApi::releaseEStop(int32_t robotId, std::string & message)
 
   err = robot_.mKinematics.ReleaseEStop(robotId);
   if (err != ErrorCode::None) {
-    message = failureText("ReleaseEStop", robotIdText(robotId), err);
+    message = failureText<Kinematics>("ReleaseEStop", robotIdText(robotId), err);
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -609,7 +608,7 @@ int WmxRobotOptionNodeApi::overrideVelocityByRatio(
 
   err = robot_.mKinematics.OverrideVelocityByRatio(robotId, velRatio, accRatio, decRatio);
   if (err != ErrorCode::None) {
-    message = failureText("OverrideVelocityByRatio", robotIdText(robotId), err);
+    message = failureText<Kinematics>("OverrideVelocityByRatio", robotIdText(robotId), err);
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -632,7 +631,7 @@ int WmxRobotOptionNodeApi::setToolCoordinate(
 
   err = robot_.mKinematics.SetToolCoordinate(robotId, pose);
   if (err != ErrorCode::None) {
-    message = failureText("SetToolCoordinate", robotIdText(robotId), err);
+    message = failureText<Kinematics>("SetToolCoordinate", robotIdText(robotId), err);
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -654,7 +653,7 @@ int WmxRobotOptionNodeApi::getToolCoordinate(
 
   err = robot_.mKinematics.GetToolCoordinate(robotId, pose);
   if (err != ErrorCode::None) {
-    message = failureText("GetToolCoordinate", robotIdText(robotId), err);
+    message = failureText<Kinematics>("GetToolCoordinate", robotIdText(robotId), err);
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }

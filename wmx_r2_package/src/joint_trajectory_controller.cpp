@@ -8,32 +8,32 @@
 #include <sstream>
 #include <thread>
 
+#include "wmx_error_to_string.hpp"
+
 using std::placeholders::_1;
 using std::placeholders::_2;
+
+using wmx_r2_package::errorToString;
 
 using wmx3Api::AdvancedMotion;
 using wmx3Api::CoreMotion;
 using wmx3Api::CoreMotionStatus;
 using wmx3Api::DeviceType;
 using wmx3Api::ErrorCode;
+using wmx3Api::WMX3Api;
 
 namespace
 {
 constexpr int kGoalStopTimeoutMs = 2000;
 constexpr int kGoalStopPollMs = 10;
+constexpr int kAxesFreeTimeoutMs = 1000;
+constexpr int kGoalHandoverMs = 200;
 
 struct ScopeExit
 {
   std::function<void()> fn;
   ~ScopeExit() {fn();}
 };
-
-std::string errorToString(int err)
-{
-  char errString[256] = {};
-  AdvancedMotion::ErrorToString(err, errString, sizeof(errString));
-  return errString;
-}
 }  // namespace
 
 JointTrajectoryControllerApi::JointTrajectoryControllerApi(const rclcpp::Logger & logger)
@@ -56,7 +56,7 @@ int JointTrajectoryControllerApi::createDevice(std::string & message)
       message = "Failed to attach to device (lock busy). Is the engine communicating?";
     } else {
       message = "Failed to attach to device. Error=" + std::to_string(err) +
-        " (" + errorToString(err) + ")";
+        " (" + errorToString<WMX3Api>(err) + ")";
     }
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
@@ -65,7 +65,7 @@ int JointTrajectoryControllerApi::createDevice(std::string & message)
   err = wmx3Lib_.SetDeviceName(deviceName_);
   if (err != ErrorCode::None) {
     message = "Failed to name the device '" + std::string(deviceName_) + "'. Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<WMX3Api>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     wmx3Lib_.CloseDevice();
     return err;
@@ -93,7 +93,8 @@ void JointTrajectoryControllerApi::closeDevice()
 
   const int err = wmx3Lib_.CloseDevice();
   if (err != ErrorCode::None) {
-    RCLCPP_ERROR(logger_, "Failed to close device. Error=%d (%s)", err, errorToString(err).c_str());
+    RCLCPP_ERROR(
+      logger_, "Failed to close device. Error=%d (%s)", err, errorToString<WMX3Api>(err).c_str());
     return;
   }
 
@@ -106,7 +107,7 @@ int JointTrajectoryControllerApi::createSplineBuffer(std::string & message)
   if (err != ErrorCode::None) {
     message = "Failed to create the spline buffer on channel " +
       std::to_string(kSplineChannel) + ". Error=" + std::to_string(err) +
-      " (" + errorToString(err) + ")";
+      " (" + errorToString<AdvancedMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -121,7 +122,8 @@ void JointTrajectoryControllerApi::freeSplineBuffer()
   const int err = am_.advMotion->FreeSplineBuffer(kSplineChannel);
   if (err != ErrorCode::None) {
     RCLCPP_ERROR(
-      logger_, "Failed to free the spline buffer. Error=%d (%s)", err, errorToString(err).c_str());
+      logger_, "Failed to free the spline buffer. Error=%d (%s)",
+      err, errorToString<AdvancedMotion>(err).c_str());
   }
 }
 
@@ -206,7 +208,7 @@ int JointTrajectoryControllerApi::startCSplinePos(
     splinePoints_.data(), splineTimesMs_.data());
   if (err != ErrorCode::None) {
     message = "StartCSplinePos failed. Error=" + std::to_string(err) +
-      " (" + errorToString(err) + ")";
+      " (" + errorToString<AdvancedMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -224,7 +226,8 @@ int JointTrajectoryControllerApi::getInPos(bool & inPos, std::string & message)
   CoreMotionStatus status;
   const int err = cm_.GetStatus(&status);
   if (err != ErrorCode::None) {
-    message = "GetStatus failed. Error=" + std::to_string(err) + " (" + errorToString(err) + ")";
+    message = "GetStatus failed. Error=" + std::to_string(err) +
+      " (" + errorToString<CoreMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -239,20 +242,45 @@ int JointTrajectoryControllerApi::getInPos(bool & inPos, std::string & message)
   return ErrorCode::None;
 }
 
+int JointTrajectoryControllerApi::getIdle(bool & idle, std::string & message)
+{
+  std::lock_guard<std::mutex> lock(deviceMutex_);
+
+  idle = false;
+  CoreMotionStatus status;
+  const int err = cm_.GetStatus(&status);
+  if (err != ErrorCode::None) {
+    message = "GetStatus failed. Error=" + std::to_string(err) +
+      " (" + errorToString<CoreMotion>(err) + ")";
+    return err;
+  }
+
+  for (int i = 0; i < axisSel_.axisCount; ++i) {
+    if (status.axesStatus[axisSel_.axis[i]].opState != wmx3Api::OperationState::Idle) {
+      message = "Axis " + std::to_string(axisSel_.axis[i]) + " is busy with another motion";
+      return ErrorCode::None;
+    }
+  }
+  idle = true;
+  return ErrorCode::None;
+}
+
 int JointTrajectoryControllerApi::stop(std::string & message)
 {
   std::lock_guard<std::mutex> lock(deviceMutex_);
 
   int err = cm_.motion->Stop(&axisSel_);
   if (err != ErrorCode::None) {
-    message = "Stop failed. Error=" + std::to_string(err) + " (" + errorToString(err) + ")";
+    message = "Stop failed. Error=" + std::to_string(err) +
+      " (" + errorToString<CoreMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
 
   err = cm_.motion->Wait(&axisSel_);
   if (err != ErrorCode::None) {
-    message = "Wait failed. Error=" + std::to_string(err) + " (" + errorToString(err) + ")";
+    message = "Wait failed. Error=" + std::to_string(err) +
+      " (" + errorToString<CoreMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -288,6 +316,26 @@ void JointTrajectoryController::waitForGoalToFinish()
     RCLCPP_WARN(
       this->get_logger(), "Trajectory execution did not stop within %d ms", kGoalStopTimeoutMs);
   }
+}
+
+bool JointTrajectoryController::waitForAxesFree(std::string & message)
+{
+  for (int i = 0; i <= kAxesFreeTimeoutMs / kGoalStopPollMs; ++i) {
+    bool idle = false;
+    if (!jpcStreaming_.load()) {
+      if (api_->getIdle(idle, message) != ErrorCode::None) {
+        return false;
+      }
+      if (idle) {
+        return true;
+      }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(kGoalStopPollMs));
+  }
+  if (jpcStreaming_.load()) {
+    message = "joint_position_controller still streams";
+  }
+  return false;
 }
 
 void JointTrajectoryController::setRosParameter()
@@ -375,6 +423,10 @@ JointTrajectoryController::CallbackReturn JointTrajectoryController::on_activate
   execActivePub_ = this->create_publisher<std_msgs::msg::Bool>(
     "/moveit2_trajectory/execution_active", rclcpp::QoS(1).transient_local());
 
+  jpcStreamSub_ = this->create_subscription<std_msgs::msg::Bool>(
+    "/joint_position_controller/stream_active", rclcpp::QoS(1).transient_local(),
+    [this](const std_msgs::msg::Bool::SharedPtr msg) {jpcStreaming_ = msg->data;});
+
   actionServer_ = rclcpp_action::create_server<FollowJointTrajectory>(
     this,
     jointTrajectoryAction_,
@@ -406,6 +458,7 @@ JointTrajectoryController::CallbackReturn JointTrajectoryController::on_deactiva
   LifecycleNode::on_deactivate(previous_state);
 
   actionServer_.reset();
+  jpcStreamSub_.reset();
   execActivePub_.reset();
   servoNodeResetPub_.reset();
 
@@ -442,6 +495,18 @@ rclcpp_action::GoalResponse JointTrajectoryController::handleGoal(
 {
   (void)uuid;
   (void)goal;
+
+  if (!isNodeActive_.load()) {
+    RCLCPP_WARN(this->get_logger(), "Goal rejected: controller is not active");
+    return rclcpp_action::GoalResponse::REJECT;
+  }
+  for (int i = 0; i < kGoalHandoverMs / kGoalStopPollMs && goalRunning_.load(); ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(kGoalStopPollMs));
+  }
+  if (goalRunning_.exchange(true)) {
+    RCLCPP_WARN(this->get_logger(), "Goal rejected: another goal is running");
+    return rclcpp_action::GoalResponse::REJECT;
+  }
 
   RCLCPP_INFO(this->get_logger(), "Received goal request");
   return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
@@ -623,6 +688,14 @@ void JointTrajectoryController::executeGoal(std::shared_ptr<GoalHandleFJT> goalH
     RCLCPP_INFO(this->get_logger(), "Point count is zero. It is already in the targeted position");
     result->error_code = FollowJointTrajectory::Result::SUCCESSFUL;
     goalHandle->succeed(result);
+    return;
+  }
+
+  if (!waitForAxesFree(message)) {
+    RCLCPP_WARN(this->get_logger(), "%s. Aborting current goal.", message.c_str());
+    result->error_code = FollowJointTrajectory::Result::INVALID_GOAL;
+    result->error_string = message;
+    goalHandle->abort(result);
     return;
   }
 

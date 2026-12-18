@@ -7,10 +7,13 @@
 #include <iomanip>
 #include <sstream>
 
+#include "wmx_error_to_string.hpp"
 #include "wmx_qos_compat.hpp"
 
 using std::placeholders::_1;
 using std::placeholders::_2;
+
+using wmx_r2_package::errorToString;
 
 using wmx3Api::AxisCommandMode;
 using wmx3Api::Config;
@@ -18,6 +21,7 @@ using wmx3Api::CoreMotion;
 using wmx3Api::DeviceType;
 using wmx3Api::ErrorCode;
 using wmx3Api::ProfileType;
+using wmx3Api::WMX3Api;
 
 namespace
 {
@@ -45,13 +49,6 @@ WmxCoreMotionNodeApi::~WmxCoreMotionNodeApi()
   closeDevice();
 }
 
-std::string WmxCoreMotionNodeApi::errorToString(int err)
-{
-  char errString[256] = {};
-  wmx3Lib_.ErrorToString(err, errString, sizeof(errString));
-  return errString;
-}
-
 int WmxCoreMotionNodeApi::createDevice(std::string & message)
 {
   std::lock_guard<std::mutex> lock(deviceMutex_);
@@ -62,7 +59,7 @@ int WmxCoreMotionNodeApi::createDevice(std::string & message)
       message = "Failed to attach to device (lock busy). Is the engine communicating?";
     } else {
       message = "Failed to attach to device. Error=" + std::to_string(err) +
-        " (" + errorToString(err) + ")";
+        " (" + errorToString<WMX3Api>(err) + ")";
     }
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
@@ -71,7 +68,7 @@ int WmxCoreMotionNodeApi::createDevice(std::string & message)
   err = wmx3Lib_.SetDeviceName(deviceName_);
   if (err != ErrorCode::None) {
     message = "Failed to name the device '" + std::string(deviceName_) + "'. Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<WMX3Api>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     wmx3Lib_.CloseDevice();
     return err;
@@ -90,7 +87,8 @@ void WmxCoreMotionNodeApi::closeDevice()
 
   const int err = wmx3Lib_.CloseDevice();
   if (err != ErrorCode::None) {
-    RCLCPP_ERROR(logger_, "Failed to close device. Error=%d (%s)", err, errorToString(err).c_str());
+    RCLCPP_ERROR(
+      logger_, "Failed to close device. Error=%d (%s)", err, errorToString<WMX3Api>(err).c_str());
   } else {
     RCLCPP_INFO(logger_, "Device closed");
   }
@@ -131,7 +129,7 @@ int WmxCoreMotionNodeApi::startPos(
   const int err = cm_.motion->StartPos(&position);
   if (err != ErrorCode::None) {
     message = "Failed to move position motor " + std::to_string(axis) + ". Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<CoreMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -156,7 +154,7 @@ int WmxCoreMotionNodeApi::startMov(
   const int err = cm_.motion->StartMov(&position);
   if (err != ErrorCode::None) {
     message = "Failed to move relative motor " + std::to_string(axis) + ". Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<CoreMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -180,7 +178,7 @@ int WmxCoreMotionNodeApi::startVel(
   const int err = cm_.velocity->StartVel(&command);
   if (err != ErrorCode::None) {
     message = "Failed to move velocity motor " + std::to_string(axis) + ". Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<CoreMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -248,7 +246,7 @@ int WmxCoreMotionNodeApi::startJog(
     const int err = cm_.motion->StartJog(&jogCommand);
     if (err != ErrorCode::None) {
       message = "Failed to jog motor " + std::to_string(axis) + ". Error=" +
-        std::to_string(err) + " (" + errorToString(err) + ")";
+        std::to_string(err) + " (" + errorToString<CoreMotion>(err) + ")";
       RCLCPP_ERROR(logger_, "%s", message.c_str());
       return err;
     }
@@ -343,7 +341,7 @@ int WmxCoreMotionNodeApi::stop(int axis, std::string & message)
   const int err = cm_.motion->Stop(axis);
   if (err != ErrorCode::None) {
     message = "Failed to stop axis " + std::to_string(axis) + ". Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<CoreMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -362,7 +360,7 @@ int WmxCoreMotionNodeApi::setServoOn(int axis, int newStatus, std::string & mess
 
   if (err != ErrorCode::None) {
     message = "Failed to set axis " + std::to_string(axis) + " " + onOff + ". Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<CoreMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -388,7 +386,7 @@ int WmxCoreMotionNodeApi::setAxisCommandMode(int axis, int mode, std::string & m
   const int err = cm_.axisControl->SetAxisCommandMode(axis, commandMode);
   if (err != ErrorCode::None) {
     message = "Failed to set axis " + std::to_string(axis) + " mode " + std::to_string(mode) +
-      ". Error=" + std::to_string(err) + " (" + errorToString(err) + ")";
+      ". Error=" + std::to_string(err) + " (" + errorToString<CoreMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -406,7 +404,7 @@ int WmxCoreMotionNodeApi::clearAmpAlarm(int axis, std::string & message)
   const int err = cm_.axisControl->ClearAmpAlarm(axis);
   if (err != ErrorCode::None) {
     message = "Failed to clear alarm axis " + std::to_string(axis) + ". Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<CoreMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -430,7 +428,7 @@ int WmxCoreMotionNodeApi::setAxisPolarity(int axis, int polarity, std::string & 
   const int err = cm_.config->SetAxisPolarity(axis, polarity);
   if (err != ErrorCode::None) {
     message = "Failed to set polarity on axis " + std::to_string(axis) + ". Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<CoreMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -449,7 +447,7 @@ int WmxCoreMotionNodeApi::setGearRatio(
   if (err != ErrorCode::None) {
     message = "Failed to set gear ratio on axis " + std::to_string(axis) + " to " +
       valueText(numerator) + " / " + valueText(denominator) + ". Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<CoreMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -469,7 +467,7 @@ int WmxCoreMotionNodeApi::startHome(int axis, std::string & message)
   int err = cm_.config->GetHomeParam(axis, &homeParam);
   if (err != ErrorCode::None) {
     message = "Failed to read home param for axis " + std::to_string(axis) + ". Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<CoreMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -479,7 +477,7 @@ int WmxCoreMotionNodeApi::startHome(int axis, std::string & message)
   err = cm_.config->SetHomeParam(axis, &homeParam);
   if (err != ErrorCode::None) {
     message = "Failed to set home param for axis " + std::to_string(axis) + ". Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<CoreMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -487,7 +485,7 @@ int WmxCoreMotionNodeApi::startHome(int axis, std::string & message)
   err = cm_.home->StartHome(axis);
   if (err != ErrorCode::None) {
     message = "Failed to start homing axis " + std::to_string(axis) + ". Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<CoreMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }

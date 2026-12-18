@@ -48,8 +48,6 @@ public:
     std::string & message);
 
 private:
-  std::string errorToString(int err);
-
   bool isEngineStarted();
   bool isEngineCommunicating();
 

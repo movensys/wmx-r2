@@ -9,7 +9,10 @@
 #include <cmath>
 #include <thread>
 
+#include "wmx_error_to_string.hpp"
 #include "wmx_qos_compat.hpp"
+
+using wmx_r2_package::errorToString;
 
 using wmx3Api::CoreMotion;
 using wmx3Api::CoreMotionAxisStatus;
@@ -17,6 +20,7 @@ using wmx3Api::CoreMotionStatus;
 using wmx3Api::DeviceType;
 using wmx3Api::ErrorCode;
 using wmx3Api::IO;
+using wmx3Api::WMX3Api;
 
 namespace
 {
@@ -29,13 +33,6 @@ constexpr int kServiceMaxRetries = 5;
 constexpr std::chrono::seconds kServiceWaitTimeout{10};
 constexpr std::chrono::seconds kServiceCallTimeout{15};
 constexpr std::chrono::seconds kServiceRetryDelay{2};
-
-std::string errorToString(int err)
-{
-  char errString[256] = {};
-  CoreMotion::ErrorToString(err, errString, sizeof(errString));
-  return errString;
-}
 
 }  // namespace
 
@@ -59,7 +56,7 @@ int JointStateBroadcasterApi::createDevice(std::string & message)
       message = "Failed to attach to device (lock busy). Is the engine communicating?";
     } else {
       message = "Failed to attach to device. Error=" + std::to_string(err) +
-        " (" + errorToString(err) + ")";
+        " (" + errorToString<WMX3Api>(err) + ")";
     }
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
@@ -68,7 +65,7 @@ int JointStateBroadcasterApi::createDevice(std::string & message)
   err = wmx3Lib_.SetDeviceName(deviceName_);
   if (err != ErrorCode::None) {
     message = "Failed to name the device '" + std::string(deviceName_) + "'. Error=" +
-      std::to_string(err) + " (" + errorToString(err) + ")";
+      std::to_string(err) + " (" + errorToString<WMX3Api>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     wmx3Lib_.CloseDevice();
     return err;
@@ -88,7 +85,8 @@ void JointStateBroadcasterApi::closeDevice()
 
   const int err = wmx3Lib_.CloseDevice();
   if (err != ErrorCode::None) {
-    RCLCPP_ERROR(logger_, "Failed to close device. Error=%d (%s)", err, errorToString(err).c_str());
+    RCLCPP_ERROR(
+      logger_, "Failed to close device. Error=%d (%s)", err, errorToString<WMX3Api>(err).c_str());
     return;
   }
 
@@ -106,7 +104,8 @@ int JointStateBroadcasterApi::getStatus(
   CoreMotionStatus status;
   const int err = cm_.GetStatus(&status);
   if (err != ErrorCode::None) {
-    message = "GetStatus failed. Error=" + std::to_string(err) + " (" + errorToString(err) + ")";
+    message = "GetStatus failed. Error=" + std::to_string(err) +
+      " (" + errorToString<CoreMotion>(err) + ")";
     return err;
   }
 
@@ -133,7 +132,7 @@ int JointStateBroadcasterApi::getOutBit(
   const int err = io_.GetOutBit(addr, bit, &data);
   if (err != ErrorCode::None) {
     message = "GetOutBit failed. addr=" + std::to_string(addr) + " bit=" + std::to_string(bit) +
-      ". Error=" + std::to_string(err) + " (" + errorToString(err) + ")";
+      ". Error=" + std::to_string(err) + " (" + errorToString<IO>(err) + ")";
     return err;
   }
 
@@ -147,7 +146,7 @@ int JointStateBroadcasterApi::setServoOn(int axis, int newStatus, std::string & 
   const int err = cm_.axisControl->SetServoOn(axis, newStatus);
   if (err != ErrorCode::None) {
     message = "Servo " + std::to_string(axis) + " error to " + (newStatus ? "on" : "off") +
-      ". Error=" + std::to_string(err) + " (" + errorToString(err) + ")";
+      ". Error=" + std::to_string(err) + " (" + errorToString<CoreMotion>(err) + ")";
     RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
@@ -299,7 +298,7 @@ void JointStateBroadcaster::setRosParameter()
       RCLCPP_WARN(
         this->get_logger(),
         "gripper_address needs [byte, bit], got %zu entries; the gripper joints "
-        "will not be published.", gripperAddress_.size());
+        "are published as open (gripper_open_value).", gripperAddress_.size());
     }
   } else {
     RCLCPP_INFO(this->get_logger(), "gripper_joint_name: [] (no gripper)");
@@ -531,23 +530,27 @@ void JointStateBroadcaster::publishJointState()
     encoderJointMsg.velocity.push_back(feedback[i].actualVelocity);
   }
 
+  // The picker joints are always published: MoveIt and Servo wait for every
+  // joint in the URDF, so dropping them on a failed IO read stalls both.
   if (gripperAddress_.size() >= 2) {
     uint8_t gripperData = 0;
-    const bool gripperRead = api_->getOutBit(
-      static_cast<int32_t>(gripperAddress_[0]), static_cast<int32_t>(gripperAddress_[1]),
-      gripperData, message) == ErrorCode::None;
-
-    if (!gripperRead) {
+    if (api_->getOutBit(
+        static_cast<int32_t>(gripperAddress_[0]), static_cast<int32_t>(gripperAddress_[1]),
+        gripperData, message) == ErrorCode::None)
+    {
+      gripperClosed_ = gripperData != 0;
+    } else {
       RCLCPP_WARN_THROTTLE(
         this->get_logger(), *this->get_clock(), 1000,
-        "Gripper joints not published: %s", message.c_str());
-    } else {
-      for (const std::string & name : gripperJointNames_) {
-        encoderJointMsg.name.push_back(name);
-        encoderJointMsg.position.push_back(gripperData ? gripperCloseValue_ : gripperOpenValue_);
-        encoderJointMsg.velocity.push_back(0.000);
-      }
+        "Gripper IO read failed, publishing last known gripper state (%s): %s",
+        gripperClosed_ ? "closed" : "open", message.c_str());
     }
+  }
+
+  for (const std::string & name : gripperJointNames_) {
+    encoderJointMsg.name.push_back(name);
+    encoderJointMsg.position.push_back(gripperClosed_ ? gripperCloseValue_ : gripperOpenValue_);
+    encoderJointMsg.velocity.push_back(0.000);
   }
 
   isaacsimJointPub_->publish(encoderJointMsg);
