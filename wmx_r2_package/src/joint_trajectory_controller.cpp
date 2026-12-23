@@ -28,6 +28,7 @@ constexpr int kGoalStopTimeoutMs = 2000;
 constexpr int kGoalStopPollMs = 10;
 constexpr int kAxesFreeTimeoutMs = 1000;
 constexpr int kGoalHandoverMs = 200;
+constexpr char kStreamActiveTopic[] = "/joint_position_controller/stream_active";
 
 struct ScopeExit
 {
@@ -318,11 +319,51 @@ void JointTrajectoryController::waitForGoalToFinish()
   }
 }
 
-bool JointTrajectoryController::waitForAxesFree(std::string & message)
+bool JointTrajectoryController::finishIfStopped(
+  const std::shared_ptr<GoalHandleFJT> & goalHandle, bool motionStarted)
+{
+  const bool deactivated = !isNodeActive_.load();
+  if (!deactivated && !goalHandle->is_canceling()) {
+    return false;
+  }
+
+  // Before the spline starts, any motion on the axes is not this goal's to stop.
+  if (motionStarted) {
+    std::string message;
+    api_->stop(message);
+  }
+
+  const char * axes = motionStarted ? "axes stopped" : "motion not started";
+  auto result = std::make_shared<FollowJointTrajectory::Result>();
+  if (deactivated) {
+    result->error_code = FollowJointTrajectory::Result::INVALID_GOAL;
+    result->error_string = "joint_trajectory_controller was deactivated";
+    goalHandle->abort(result);
+    RCLCPP_WARN(this->get_logger(), "Goal aborted: node deactivated, %s", axes);
+  } else {
+    result->error_code = FollowJointTrajectory::Result::SUCCESSFUL;
+    goalHandle->canceled(result);
+    RCLCPP_INFO(this->get_logger(), "Goal canceled, %s", axes);
+  }
+  return true;
+}
+
+// The flag is latched: a controller that died while streaming never clears it, so
+// it only counts while someone still publishes it.
+bool JointTrajectoryController::isServoStreaming() const
+{
+  return jpcStreaming_.load() && this->count_publishers(kStreamActiveTopic) > 0;
+}
+
+bool JointTrajectoryController::waitForAxesFree(
+  const std::shared_ptr<GoalHandleFJT> & goalHandle, std::string & message)
 {
   for (int i = 0; i <= kAxesFreeTimeoutMs / kGoalStopPollMs; ++i) {
+    if (!isNodeActive_.load() || goalHandle->is_canceling()) {
+      return false;
+    }
     bool idle = false;
-    if (!jpcStreaming_.load()) {
+    if (!isServoStreaming()) {
       if (api_->getIdle(idle, message) != ErrorCode::None) {
         return false;
       }
@@ -332,9 +373,8 @@ bool JointTrajectoryController::waitForAxesFree(std::string & message)
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(kGoalStopPollMs));
   }
-  if (jpcStreaming_.load()) {
-    message = "joint_position_controller still streams";
-  }
+  message = isServoStreaming() ?
+    "joint_position_controller still streams" : "axes did not become idle";
   return false;
 }
 
@@ -424,7 +464,7 @@ JointTrajectoryController::CallbackReturn JointTrajectoryController::on_activate
     "/moveit2_trajectory/execution_active", rclcpp::QoS(1).transient_local());
 
   jpcStreamSub_ = this->create_subscription<std_msgs::msg::Bool>(
-    "/joint_position_controller/stream_active", rclcpp::QoS(1).transient_local(),
+    kStreamActiveTopic, rclcpp::QoS(1).transient_local(),
     [this](const std_msgs::msg::Bool::SharedPtr msg) {jpcStreaming_ = msg->data;});
 
   actionServer_ = rclcpp_action::create_server<FollowJointTrajectory>(
@@ -691,7 +731,11 @@ void JointTrajectoryController::executeGoal(std::shared_ptr<GoalHandleFJT> goalH
     return;
   }
 
-  if (!waitForAxesFree(message)) {
+  const bool axesFree = waitForAxesFree(goalHandle, message);
+  if (finishIfStopped(goalHandle, false)) {
+    return;
+  }
+  if (!axesFree) {
     RCLCPP_WARN(this->get_logger(), "%s. Aborting current goal.", message.c_str());
     result->error_code = FollowJointTrajectory::Result::INVALID_GOAL;
     result->error_string = message;
@@ -710,20 +754,7 @@ void JointTrajectoryController::executeGoal(std::shared_ptr<GoalHandleFJT> goalH
   }
 
   while (true) {
-    if (!isNodeActive_.load()) {
-      api_->stop(message);
-      result->error_code = FollowJointTrajectory::Result::INVALID_GOAL;
-      result->error_string = "joint_trajectory_controller was deactivated";
-      goalHandle->abort(result);
-      RCLCPP_WARN(this->get_logger(), "Goal aborted: node deactivated, axes stopped");
-      return;
-    }
-
-    if (goalHandle->is_canceling()) {
-      api_->stop(message);
-      result->error_code = FollowJointTrajectory::Result::SUCCESSFUL;
-      goalHandle->canceled(result);
-      RCLCPP_INFO(this->get_logger(), "Goal canceled, axes stopped");
+    if (finishIfStopped(goalHandle, true)) {
       return;
     }
 

@@ -759,8 +759,15 @@ void JointPositionController::limitAcceleration(std::vector<std::vector<double>>
       refLast_[i] = ref;
       const double a = maxAcceleration_[i];
       if (a <= 0.0) {
-        outPos_[i] = ref;
-        outVel_[i] = vRef;
+        const double v = (ref - outPos_[i]) / h;
+        if (maxVelocity_[i] > 0.0 && std::fabs(v) > maxVelocity_[i]) {
+          outVel_[i] = std::copysign(maxVelocity_[i], v);
+          outPos_[i] += outVel_[i] * h;
+        } else {
+          outVel_[i] = v;
+          outPos_[i] = ref;
+        }
+        sample[i] = outPos_[i];
         continue;
       }
       const double corr = std::copysign(

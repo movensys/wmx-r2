@@ -108,7 +108,11 @@ private:
   rclcpp_lifecycle::LifecyclePublisher<control_msgs::msg::JointJog>::SharedPtr servoNodeResetPub_;
 
   void waitForGoalToFinish();
-  bool waitForAxesFree(std::string & message);
+  bool finishIfStopped(
+    const std::shared_ptr<GoalHandleFJT> & goalHandle, bool motionStarted);
+  bool isServoStreaming() const;
+  bool waitForAxesFree(
+    const std::shared_ptr<GoalHandleFJT> & goalHandle, std::string & message);
 
   void setRosParameter();
 
