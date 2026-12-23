@@ -5,7 +5,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE.txt)
 [![Docs](https://img.shields.io/badge/docs-wmx--r2-brightgreen)](https://movensys.github.io/wmx-r2-doc/)
 
-![WMX R2: One-Chip Physical AI](images/one_chip_physical_ai.png)
+![WMX R2: One-Chip Physical AI](images/one_chip_physical_ai_1.png)
 
 > **New to WMX R2? Start at the [documentation site](https://movensys.github.io/wmx-r2-doc/).**
 > It guides you from a bare PC to a machine in motion.
