@@ -130,7 +130,7 @@ sizes the WMX spline buffer allocated at `configure` (channel `kSplineChannel` =
 | `stop_deceleration` | double | `2.0` | rad/s² | Sets the stop segment length, `T = max(0.05, 2·|v|/stop_deceleration)`. |
 | `interpolation` | string | `cubic` | – | `cubic` (position, velocity), `quintic` (adds acceleration; needs a Servo smoother that publishes it) or `linear`. |
 | `max_velocity` | double[] | `[2.0]` | rad/s | Per-joint speed cap on the streamed command, in `joint_name` order; one value applies to all joints, `0` disables. The command never runs faster than this, including while it catches up after `max_acceleration` made it lag. |
-| `max_acceleration` | double[] | `[2.0]` | rad/s² | Per-joint limit on the streamed command, in `joint_name` order; one value applies to all joints, `0` disables. Within the limit Servo's motion passes unchanged; beyond it the command lags and catches up without overshoot. |
+| `max_acceleration` | double[] | `[2.0]` | rad/s² | Per-joint limit on the streamed command, in `joint_name` order; one value applies to all joints, `0` disables this limit only (`max_velocity` still applies). Within the limit Servo's motion passes unchanged; beyond it the command lags and catches up without overshoot. |
 
 ### D. `gripper_controller`
 
@@ -289,6 +289,8 @@ axes, so they interlock over `/moveit2_trajectory/execution_active` and
    open until the stream has drained and closed, `false` otherwise. Before starting
    its spline, the trajectory controller waits up to 1 s for `stream_active: false`
    and every axis `opState == Idle`, else aborts the goal with `INVALID_GOAL`.
+   A latched `true` with no publisher left (the node died while streaming) is
+   ignored; the axes must still be idle.
 4. Neither controller starts motion unless every one of its axes reports
    `opState == Idle` in WMX (a running spline or an open cyclic buffer is not idle).
    A rejected stream start is retried on the next servo message.
@@ -311,7 +313,8 @@ A servo stream in flight is aborted, not decelerated, when a planned goal starts
    final point less than 1 ms after its predecessor.
 4. Wait for the axes to be free (see arbitration above), then
    `StartCSplinePos(buffer 0, ...)`; a WMX error aborts the goal with
-   `result.error_code` set to the raw WMX code.
+   `result.error_code` set to the raw WMX code. A cancel or deactivation during
+   the wait ends the goal without starting the motion.
 5. Poll every 10 ms until `inPos` is set on every `joint_axes` entry, then
    `succeed`. A cancel request issues `Stop` + `Wait` and reports `canceled`;
    deactivation mid-goal issues `Stop` and aborts with `INVALID_GOAL`.

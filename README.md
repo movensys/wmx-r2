@@ -5,7 +5,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE.txt)
 [![Docs](https://img.shields.io/badge/docs-wmx--r2-brightgreen)](https://movensys.github.io/wmx-r2-doc/)
 
-![WMX R2: One-Chip Physical AI](images/one_chip_physical_ai.png)
+![WMX R2: One-Chip Physical AI](images/one_chip_physical_ai_1.png)
 
 > **New to WMX R2? Start at the [documentation site](https://movensys.github.io/wmx-r2-doc/).**
 > It guides you from a bare PC to a machine in motion.
@@ -26,8 +26,6 @@ WMX R2 runs on **the same SoC** as perception, reasoning and planning. One chip
 handles the whole See-Think-Act loop of Physical AI, and WMX R2 is the
 industrial-grade *Act* layer. You need no external motion controller and no
 TCP/IP link between the AI stack and the drives.
-
-![WMX R2: Pipeline](images/WMX_R2_Physical_AI_Pipeline.png)
 
 **WMX R2 drives any EtherCAT machine from any brand.** It controls **axes** over
 EtherCAT instead of a fixed robot model. A six-axis arm, a mobile base and a
