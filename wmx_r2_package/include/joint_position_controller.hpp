@@ -154,6 +154,27 @@ inline bool mapJointNames(
   return true;
 }
 
+inline bool expandLimits(
+  const std::string & name, size_t axisCount, std::vector<double> & limits,
+  std::string & message)
+{
+  if (limits.size() != 1 && limits.size() != axisCount) {
+    message = name + " has " + std::to_string(limits.size()) + " values for " +
+      std::to_string(axisCount) + " axes";
+    return false;
+  }
+  for (const double limit : limits) {
+    if (!std::isfinite(limit) || limit < 0.0) {
+      message = name + " value " + std::to_string(limit) + " must be finite and >= 0";
+      return false;
+    }
+  }
+  if (limits.size() == 1) {
+    limits.assign(axisCount, limits.front());
+  }
+  return true;
+}
+
 class JointPositionControllerApi
 {
 public:

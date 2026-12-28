@@ -389,25 +389,6 @@ void JointPositionController::setRosParameter()
     interpolation_ = Interpolation::CUBIC;
   }
 
-  if (maxVelocity_.size() == 1) {
-    maxVelocity_.assign(jointAxes_.size(), maxVelocity_.front());
-  }
-  if (maxVelocity_.size() != jointAxes_.size()) {
-    RCLCPP_WARN(
-      this->get_logger(), "max_velocity has %zu values for %zu axes, disabling the limit",
-      maxVelocity_.size(), jointAxes_.size());
-    maxVelocity_.assign(jointAxes_.size(), 0.0);
-  }
-  if (maxAcceleration_.size() == 1) {
-    maxAcceleration_.assign(jointAxes_.size(), maxAcceleration_.front());
-  }
-  if (maxAcceleration_.size() != jointAxes_.size()) {
-    RCLCPP_WARN(
-      this->get_logger(), "max_acceleration has %zu values for %zu axes, disabling the limit",
-      maxAcceleration_.size(), jointAxes_.size());
-    maxAcceleration_.assign(jointAxes_.size(), 0.0);
-  }
-
   axes_.clear();
   for (size_t i = 0; i < jointAxes_.size(); ++i) {
     axes_.push_back(static_cast<int>(jointAxes_[i]));
@@ -454,6 +435,13 @@ JointPositionController::CallbackReturn JointPositionController::on_configure(
   RCLCPP_INFO(this->get_logger(), "Configuring joint_position_controller...");
 
   std::string message;
+  if (!expandLimits("max_velocity", jointAxes_.size(), maxVelocity_, message) ||
+    !expandLimits("max_acceleration", jointAxes_.size(), maxAcceleration_, message))
+  {
+    RCLCPP_ERROR(this->get_logger(), "Not configured: %s", message.c_str());
+    return CallbackReturn::FAILURE;
+  }
+
   if (api_->createDevice(message) != ErrorCode::None) {
     return CallbackReturn::FAILURE;
   }

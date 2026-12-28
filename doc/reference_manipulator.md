@@ -129,8 +129,8 @@ sizes the WMX spline buffer allocated at `configure` (channel `kSplineChannel` =
 | `stream_timeout` | double | `0.1` | s | No new point for this long ends the stream with a stop segment, planned from the limited command: distance it still lags behind Servo is dropped, not caught up. If the stop segment cannot be queued, the stream is aborted and the axes stop at once. |
 | `stop_deceleration` | double | `2.0` | rad/s² | Sets the stop segment length, `T = max(0.05, 2·|v|/stop_deceleration)`. |
 | `interpolation` | string | `cubic` | – | `cubic` (position, velocity), `quintic` (adds acceleration; needs a Servo smoother that publishes it) or `linear`. |
-| `max_velocity` | double[] | `[2.0]` | rad/s | Per-joint speed cap on the streamed command, in `joint_name` order; one value applies to all joints, `0` disables. The command never runs faster than this, including while it catches up after `max_acceleration` made it lag. |
-| `max_acceleration` | double[] | `[2.0]` | rad/s² | Per-joint limit on the streamed command, in `joint_name` order; one value applies to all joints, `0` disables this limit only (`max_velocity` still applies). Within the limit Servo's motion passes unchanged; beyond it the command lags and catches up without overshoot. |
+| `max_velocity` | double[] | `[2.0]` | rad/s | Per-joint speed cap on the streamed command, in `joint_name` order; one value applies to all joints, `0` disables. The command never runs faster than this, including while it catches up after `max_acceleration` made it lag. A wrong number of values, or a negative or non-finite value, fails `configure`. |
+| `max_acceleration` | double[] | `[2.0]` | rad/s² | Per-joint limit on the streamed command, in `joint_name` order; one value applies to all joints, `0` disables this limit only (`max_velocity` still applies). Within the limit Servo's motion passes unchanged; beyond it the command lags and catches up without overshoot. A wrong number of values, or a negative or non-finite value, fails `configure`. |
 
 ### D. `gripper_controller`
 
