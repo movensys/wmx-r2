@@ -97,8 +97,6 @@ private:
   std::vector<std::string> jointNames_;
   std::map<std::string, size_t> columnByName_;
   std::string jointTrajectoryAction_;
-  std::atomic<bool> jpcStreaming_{false};
-  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr jpcStreamSub_;
 
   std::atomic<bool> isNodeActive_{false};
   std::atomic<bool> goalRunning_{false};
@@ -110,7 +108,6 @@ private:
   void waitForGoalToFinish();
   bool finishIfStopped(
     const std::shared_ptr<GoalHandleFJT> & goalHandle, bool motionStarted);
-  bool isServoStreaming() const;
   bool waitForAxesFree(
     const std::shared_ptr<GoalHandleFJT> & goalHandle, std::string & message);
 

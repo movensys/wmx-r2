@@ -28,7 +28,6 @@ constexpr int kGoalStopTimeoutMs = 2000;
 constexpr int kGoalStopPollMs = 10;
 constexpr int kAxesFreeTimeoutMs = 1000;
 constexpr int kGoalHandoverMs = 200;
-constexpr char kStreamActiveTopic[] = "/joint_position_controller/stream_active";
 
 struct ScopeExit
 {
@@ -348,13 +347,6 @@ bool JointTrajectoryController::finishIfStopped(
   return true;
 }
 
-// The flag is latched: a controller that died while streaming never clears it, so
-// it only counts while someone still publishes it.
-bool JointTrajectoryController::isServoStreaming() const
-{
-  return jpcStreaming_.load() && this->count_publishers(kStreamActiveTopic) > 0;
-}
-
 bool JointTrajectoryController::waitForAxesFree(
   const std::shared_ptr<GoalHandleFJT> & goalHandle, std::string & message)
 {
@@ -363,18 +355,14 @@ bool JointTrajectoryController::waitForAxesFree(
       return false;
     }
     bool idle = false;
-    if (!isServoStreaming()) {
-      if (api_->getIdle(idle, message) != ErrorCode::None) {
-        return false;
-      }
-      if (idle) {
-        return true;
-      }
+    if (api_->getIdle(idle, message) != ErrorCode::None) {
+      return false;
+    }
+    if (idle) {
+      return true;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(kGoalStopPollMs));
   }
-  message = isServoStreaming() ?
-    "joint_position_controller still streams" : "axes did not become idle";
   return false;
 }
 
@@ -463,10 +451,6 @@ JointTrajectoryController::CallbackReturn JointTrajectoryController::on_activate
   execActivePub_ = this->create_publisher<std_msgs::msg::Bool>(
     "/moveit2_trajectory/execution_active", rclcpp::QoS(1).transient_local());
 
-  jpcStreamSub_ = this->create_subscription<std_msgs::msg::Bool>(
-    kStreamActiveTopic, rclcpp::QoS(1).transient_local(),
-    [this](const std_msgs::msg::Bool::SharedPtr msg) {jpcStreaming_ = msg->data;});
-
   actionServer_ = rclcpp_action::create_server<FollowJointTrajectory>(
     this,
     jointTrajectoryAction_,
@@ -498,7 +482,6 @@ JointTrajectoryController::CallbackReturn JointTrajectoryController::on_deactiva
   LifecycleNode::on_deactivate(previous_state);
 
   actionServer_.reset();
-  jpcStreamSub_.reset();
   execActivePub_.reset();
   servoNodeResetPub_.reset();
 

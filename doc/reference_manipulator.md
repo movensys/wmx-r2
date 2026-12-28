@@ -149,7 +149,7 @@ sizes the WMX spline buffer allocated at `configure` (channel `kSplineChannel` =
 | `/movensys_manipulator_arm_controller/follow_joint_trajectory` | action server | `control_msgs/FollowJointTrajectory` | action default | per goal | Name from `joint_trajectory_action`. Goals are rejected while the node is inactive or another goal still runs after a 200 ms wait; accepted goals are `ACCEPT_AND_EXECUTE`d on a detached thread. The server only exists while the node is `active`, so an inactive node has no server to call at all. |
 | `/movensys_manipulator_arm_controller/joint_trajectory` | sub | `trajectory_msgs/JointTrajectory` | default, depth 1 | producer | Name from `joint_position_topic`. Only the **last point** of each message is used — this is a streaming target, not a queued trajectory. |
 | `/moveit2_trajectory/execution_active` | pub (JTC) / sub (JPC) | `std_msgs/Bool` | **transient_local**, depth 1 | on change | Arbitration latch: `true` for the duration of a planned goal. Latched so a controller that joins late sees the current state. |
-| `/joint_position_controller/stream_active` | pub (JPC) / sub (JTC) | `std_msgs/Bool` | **transient_local**, depth 1 | on change | `true` while JPC owns the axes (stream open or draining). JTC waits for `false` before starting a goal. |
+| `/joint_position_controller/stream_active` | pub (JPC) | `std_msgs/Bool` | **transient_local**, depth 1 | on change | `true` while JPC owns the axes (stream open or draining). Status only: JTC does not wait for it. |
 | `/servo_node/delta_joint_cmds` | pub (JTC) | `control_msgs/JointJog` | default, depth 10 | on goal exit | Zero-velocity jog for the goal's joint names, published on *every* exit path (success, abort, cancel) so MoveIt Servo does not resume with a stale delta. Hardcoded, not a parameter. |
 | `/joint_states` | pub | `sensor_msgs/JointState` | default, depth 1 | `joint_feedback_rate` | Name from `encoder_joint_topic`. `name` = `joint_name` + `gripper_joint_name`; `position`/`velocity` = `actualPos`/`actualVelocity`; no `effort`. Header stamped from the node clock. |
 | `/isaacsim/joint_command` | pub | `sensor_msgs/JointState` | default, depth 1 | `joint_feedback_rate` | Same content, **zero header stamp** (published before stamping). |
@@ -279,18 +279,15 @@ controller. `wmx/axes/stop` is never blocked, and the servo/config services stay
 the broadcaster needs `set_servo_on` to activate. See `reference_general_nodes.md`.
 
 **Planned vs. streamed arbitration.** Both motion controllers can command the same
-axes, so they interlock over `/moveit2_trajectory/execution_active` and
-`/joint_position_controller/stream_active`:
+axes. A planned goal always has priority: `joint_position_controller` yields to it over
+`/moveit2_trajectory/execution_active`, never the other way round:
 
 1. A `FollowJointTrajectory` goal publishes `true` on `execution_active` on entry.
 2. `joint_position_controller` aborts and closes an open stream, then drops every
    incoming streamed trajectory while it holds.
-3. `joint_position_controller` publishes a latched `stream_active`: `true` from stream
-   open until the stream has drained and closed, `false` otherwise. Before starting
-   its spline, the trajectory controller waits up to 1 s for `stream_active: false`
-   and every axis `opState == Idle`, else aborts the goal with `INVALID_GOAL`.
-   A latched `true` with no publisher left (the node died while streaming) is
-   ignored; the axes must still be idle.
+3. Before starting its spline, the trajectory controller waits up to 1 s for WMX to
+   report every axis `opState == Idle`, else aborts the goal with `INVALID_GOAL`. It
+   does not read `/joint_position_controller/stream_active`, which is status only.
 4. Neither controller starts motion unless every one of its axes reports
    `opState == Idle` in WMX (a running spline or an open cyclic buffer is not idle).
    A rejected stream start is retried on the next servo message.
