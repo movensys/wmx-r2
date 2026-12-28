@@ -4,6 +4,7 @@
 #include "joint_trajectory_controller.hpp"
 
 #include <chrono>
+#include <cmath>
 #include <functional>
 #include <sstream>
 #include <thread>
@@ -28,6 +29,7 @@ constexpr int kGoalStopTimeoutMs = 2000;
 constexpr int kGoalStopPollMs = 10;
 constexpr int kAxesFreeTimeoutMs = 1000;
 constexpr int kGoalHandoverMs = 200;
+constexpr double kAtPositionTolerance = 0.01;
 
 struct ScopeExit
 {
@@ -209,7 +211,6 @@ int JointTrajectoryControllerApi::startCSplinePos(
   if (err != ErrorCode::None) {
     message = "StartCSplinePos failed. Error=" + std::to_string(err) +
       " (" + errorToString<AdvancedMotion>(err) + ")";
-    RCLCPP_ERROR(logger_, "%s", message.c_str());
     return err;
   }
 
@@ -239,6 +240,33 @@ int JointTrajectoryControllerApi::getInPos(bool & inPos, std::string & message)
   }
 
   inPos = true;
+  return ErrorCode::None;
+}
+
+int JointTrajectoryControllerApi::getAtPosition(
+  const std::vector<double> & position, double tolerance, bool & atPosition,
+  std::string & message)
+{
+  std::lock_guard<std::mutex> lock(deviceMutex_);
+
+  atPosition = false;
+  CoreMotionStatus status;
+  const int err = cm_.GetStatus(&status);
+  if (err != ErrorCode::None) {
+    message = "GetStatus failed. Error=" + std::to_string(err) +
+      " (" + errorToString<CoreMotion>(err) + ")";
+    return err;
+  }
+
+  for (int i = 0; i < axisSel_.axisCount; ++i) {
+    const double posCmd = status.axesStatus[axisSel_.axis[i]].posCmd;
+    if (!(std::fabs(position[i] - posCmd) <= tolerance)) {
+      message = "Trajectory has a single point, and axis " + std::to_string(axisSel_.axis[i]) +
+        " is not there";
+      return ErrorCode::None;
+    }
+  }
+  atPosition = true;
   return ErrorCode::None;
 }
 
@@ -318,24 +346,61 @@ void JointTrajectoryController::waitForGoalToFinish()
   }
 }
 
-bool JointTrajectoryController::waitForAxesFree(std::string & message)
+bool JointTrajectoryController::finishIfStopped(
+  const std::shared_ptr<GoalHandleFJT> & goalHandle, bool motionStarted)
 {
+  const bool deactivated = !isNodeActive_.load();
+  if (!deactivated && !goalHandle->is_canceling()) {
+    return false;
+  }
+
+  // Before the spline starts, any motion on the axes is not this goal's to stop.
+  if (motionStarted) {
+    std::string message;
+    api_->stop(message);
+  }
+
+  const char * axes = motionStarted ? "axes stopped" : "motion not started";
+  auto result = std::make_shared<FollowJointTrajectory::Result>();
+  if (deactivated) {
+    result->error_code = FollowJointTrajectory::Result::INVALID_GOAL;
+    result->error_string = "joint_trajectory_controller was deactivated";
+    goalHandle->abort(result);
+    RCLCPP_WARN(this->get_logger(), "Goal aborted: node deactivated, %s", axes);
+  } else {
+    result->error_code = FollowJointTrajectory::Result::SUCCESSFUL;
+    goalHandle->canceled(result);
+    RCLCPP_INFO(this->get_logger(), "Goal canceled, %s", axes);
+  }
+  return true;
+}
+
+// A planned goal has priority: joint_position_controller aborts its stream on
+// execution_active. Until that stream is closed WMX rejects the start with NotIdleState,
+// even while the axes report Idle, so the start is retried.
+int JointTrajectoryController::startWhenAxesFree(
+  const std::shared_ptr<GoalHandleFJT> & goalHandle,
+  const std::vector<std::vector<double>> & positions, const std::vector<double> & timesMs,
+  std::string & message)
+{
+  int err = ErrorCode::NotIdleState;
   for (int i = 0; i <= kAxesFreeTimeoutMs / kGoalStopPollMs; ++i) {
+    if (!isNodeActive_.load() || goalHandle->is_canceling()) {
+      return ErrorCode::NotIdleState;
+    }
     bool idle = false;
-    if (!jpcStreaming_.load()) {
-      if (api_->getIdle(idle, message) != ErrorCode::None) {
-        return false;
-      }
-      if (idle) {
-        return true;
-      }
+    err = api_->getIdle(idle, message);
+    if (err != ErrorCode::None) {
+      return err;
+    }
+    err = idle ? api_->startCSplinePos(positions, timesMs, message) :
+      static_cast<int>(ErrorCode::NotIdleState);
+    if (err != ErrorCode::NotIdleState) {
+      return err;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(kGoalStopPollMs));
   }
-  if (jpcStreaming_.load()) {
-    message = "joint_position_controller still streams";
-  }
-  return false;
+  return err;
 }
 
 void JointTrajectoryController::setRosParameter()
@@ -423,10 +488,6 @@ JointTrajectoryController::CallbackReturn JointTrajectoryController::on_activate
   execActivePub_ = this->create_publisher<std_msgs::msg::Bool>(
     "/moveit2_trajectory/execution_active", rclcpp::QoS(1).transient_local());
 
-  jpcStreamSub_ = this->create_subscription<std_msgs::msg::Bool>(
-    "/joint_position_controller/stream_active", rclcpp::QoS(1).transient_local(),
-    [this](const std_msgs::msg::Bool::SharedPtr msg) {jpcStreaming_ = msg->data;});
-
   actionServer_ = rclcpp_action::create_server<FollowJointTrajectory>(
     this,
     jointTrajectoryAction_,
@@ -458,7 +519,6 @@ JointTrajectoryController::CallbackReturn JointTrajectoryController::on_deactiva
   LifecycleNode::on_deactivate(previous_state);
 
   actionServer_.reset();
-  jpcStreamSub_.reset();
   execActivePub_.reset();
   servoNodeResetPub_.reset();
 
@@ -691,39 +751,40 @@ void JointTrajectoryController::executeGoal(std::shared_ptr<GoalHandleFJT> goalH
     return;
   }
 
-  if (!waitForAxesFree(message)) {
-    RCLCPP_WARN(this->get_logger(), "%s. Aborting current goal.", message.c_str());
-    result->error_code = FollowJointTrajectory::Result::INVALID_GOAL;
-    result->error_string = message;
-    goalHandle->abort(result);
-    return;
-  }
-
-  RCLCPP_INFO(this->get_logger(), "Command Start!!!");
-  int err = api_->startCSplinePos(positions, timesMs, message);
-  if (err != ErrorCode::None) {
-    RCLCPP_ERROR(this->get_logger(), "%s", message.c_str());
-    result->error_code = err;
-    result->error_string = message;
-    goalHandle->abort(result);
-    return;
-  }
-
-  while (true) {
-    if (!isNodeActive_.load()) {
-      api_->stop(message);
-      result->error_code = FollowJointTrajectory::Result::INVALID_GOAL;
-      result->error_string = "joint_trajectory_controller was deactivated";
+  if (positions.size() == 1) {
+    bool atPosition = false;
+    const int statusErr =
+      api_->getAtPosition(positions.front(), kAtPositionTolerance, atPosition, message);
+    if (atPosition) {
+      RCLCPP_INFO(this->get_logger(), "Single point trajectory, already at the target position");
+      result->error_code = FollowJointTrajectory::Result::SUCCESSFUL;
+      goalHandle->succeed(result);
+    } else {
+      RCLCPP_WARN(this->get_logger(), "%s. Aborting current goal.", message.c_str());
+      result->error_code = statusErr != ErrorCode::None ?
+        statusErr : static_cast<int>(FollowJointTrajectory::Result::INVALID_GOAL);
+      result->error_string = message;
       goalHandle->abort(result);
-      RCLCPP_WARN(this->get_logger(), "Goal aborted: node deactivated, axes stopped");
+    }
+    return;
+  }
+
+  int err = startWhenAxesFree(goalHandle, positions, timesMs, message);
+  if (err != ErrorCode::None) {
+    if (finishIfStopped(goalHandle, false)) {
       return;
     }
+    RCLCPP_ERROR(this->get_logger(), "%s. Aborting current goal.", message.c_str());
+    result->error_code = err == ErrorCode::NotIdleState ?
+      static_cast<int>(FollowJointTrajectory::Result::INVALID_GOAL) : err;
+    result->error_string = message;
+    goalHandle->abort(result);
+    return;
+  }
+  RCLCPP_INFO(this->get_logger(), "Trajectory started");
 
-    if (goalHandle->is_canceling()) {
-      api_->stop(message);
-      result->error_code = FollowJointTrajectory::Result::SUCCESSFUL;
-      goalHandle->canceled(result);
-      RCLCPP_INFO(this->get_logger(), "Goal canceled, axes stopped");
+  while (true) {
+    if (finishIfStopped(goalHandle, true)) {
       return;
     }
 

@@ -332,7 +332,7 @@ void JointPositionController::setRosParameter()
     "joint_name", {"j1", "j2", "j3", "j4", "j5", "j6"});
   jointPositionTopic_ = this->declare_parameter<std::string>(
     "joint_position_topic", "/joint_position_topic/no_param");
-  bufferCycles_ = this->declare_parameter<int>("buffer_cycles", 2048);
+  bufferCycles_ = this->declare_parameter<int>("buffer_cycles", 4096);
   cycleTime_ = this->declare_parameter<double>("cycle_time", 0.001);
   sampleCycles_ = this->declare_parameter<int>("sample_cycles", 1);
   publishPeriod_ = this->declare_parameter<double>("publish_period", 0.025);
@@ -346,8 +346,8 @@ void JointPositionController::setRosParameter()
     "max_acceleration", std::vector<double>{2.0});
 
   if (bufferCycles_ < 64) {
-    RCLCPP_WARN(this->get_logger(), "buffer_cycles %d too small, using 2048", bufferCycles_);
-    bufferCycles_ = 2048;
+    RCLCPP_WARN(this->get_logger(), "buffer_cycles %d too small, using 4096", bufferCycles_);
+    bufferCycles_ = 4096;
   }
   if (!std::isfinite(cycleTime_) || cycleTime_ <= 0.0) {
     RCLCPP_WARN(this->get_logger(), "cycle_time %f invalid, using 0.001", cycleTime_);
@@ -387,25 +387,6 @@ void JointPositionController::setRosParameter()
     }
     interpolationName_ = "cubic";
     interpolation_ = Interpolation::CUBIC;
-  }
-
-  if (maxVelocity_.size() == 1) {
-    maxVelocity_.assign(jointAxes_.size(), maxVelocity_.front());
-  }
-  if (maxVelocity_.size() != jointAxes_.size()) {
-    RCLCPP_WARN(
-      this->get_logger(), "max_velocity has %zu values for %zu axes, disabling the limit",
-      maxVelocity_.size(), jointAxes_.size());
-    maxVelocity_.assign(jointAxes_.size(), 0.0);
-  }
-  if (maxAcceleration_.size() == 1) {
-    maxAcceleration_.assign(jointAxes_.size(), maxAcceleration_.front());
-  }
-  if (maxAcceleration_.size() != jointAxes_.size()) {
-    RCLCPP_WARN(
-      this->get_logger(), "max_acceleration has %zu values for %zu axes, disabling the limit",
-      maxAcceleration_.size(), jointAxes_.size());
-    maxAcceleration_.assign(jointAxes_.size(), 0.0);
   }
 
   axes_.clear();
@@ -454,6 +435,13 @@ JointPositionController::CallbackReturn JointPositionController::on_configure(
   RCLCPP_INFO(this->get_logger(), "Configuring joint_position_controller...");
 
   std::string message;
+  if (!expandLimits("max_velocity", jointAxes_.size(), maxVelocity_, message) ||
+    !expandLimits("max_acceleration", jointAxes_.size(), maxAcceleration_, message))
+  {
+    RCLCPP_ERROR(this->get_logger(), "Not configured: %s", message.c_str());
+    return CallbackReturn::FAILURE;
+  }
+
   if (api_->createDevice(message) != ErrorCode::None) {
     return CallbackReturn::FAILURE;
   }
@@ -578,6 +566,17 @@ bool JointPositionController::startStream()
   double cycleTimeMs = 0.0;
 
   if (draining_) {
+    unsigned int remainCount = 0;
+    unsigned int availableCount = 0;
+    if (!readBuffer(remainCount, availableCount) || remainCount == 0) {
+      stopStream("restarting");  // the next message opens a new stream
+      return false;
+    }
+    // Replaces the rest of the stop: continues from the last queued command.
+    limiter_.dropLag();
+    last_.position = limiter_.outPos;
+    last_.velocity = limiter_.outVel;
+    last_.acceleration.assign(axes_.size(), 0.0);
     draining_ = false;
     streaming_ = true;
     return true;
@@ -602,9 +601,7 @@ bool JointPositionController::startStream()
   last_.position = posCmd;
   last_.velocity.assign(axes_.size(), 0.0);
   last_.acceleration.assign(axes_.size(), 0.0);
-  refLast_ = posCmd;
-  outPos_ = posCmd;
-  outVel_.assign(axes_.size(), 0.0);
+  limiter_.reset(posCmd);
 
   const auto holdCount = static_cast<size_t>(
     std::ceil(leadTime_ / (cycleTime_ * sampleCycles_)));
@@ -644,11 +641,10 @@ void JointPositionController::stopStream(const char * reason)
   RCLCPP_INFO(this->get_logger(), "Servo stream stopped: %s", reason);
 }
 
-bool JointPositionController::queueSegment(const JointSample & target, double duration)
+bool JointPositionController::readBuffer(
+  unsigned int & remainCount, unsigned int & availableCount)
 {
   std::string message;
-  unsigned int remainCount = 0;
-  unsigned int availableCount = 0;
   CyclicBufferState::T state = CyclicBufferState::Stopped;
 
   if (api_->getCyclicBufferStatus(axes_, remainCount, availableCount, state, message) !=
@@ -663,6 +659,17 @@ bool JointPositionController::queueSegment(const JointSample & target, double du
   {
     RCLCPP_ERROR(this->get_logger(), "Cyclic buffer in state %s", stateToString(state));
     stopStream(stateToString(state));
+    return false;
+  }
+  return true;
+}
+
+bool JointPositionController::queueSegment(const JointSample & target, double duration)
+{
+  std::string message;
+  unsigned int remainCount = 0;
+  unsigned int availableCount = 0;
+  if (!readBuffer(remainCount, availableCount)) {
     return false;
   }
 
@@ -728,18 +735,12 @@ bool JointPositionController::queueSegment(const JointSample & target, double du
     }
   }
 
-  const auto refLast = refLast_;
-  const auto outPos = outPos_;
-  const auto outVel = outVel_;
-  limitAcceleration(samples);
-
-  if (api_->addCommand(axes_, samples, static_cast<unsigned int>(sampleCycles_), message) !=
-    ErrorCode::None)
-  {
+  const auto send = [&](const std::vector<std::vector<double>> & limited) {
+      return api_->addCommand(
+        axes_, limited, static_cast<unsigned int>(sampleCycles_), message) == ErrorCode::None;
+    };
+  if (!limiter_.limitAndSend(samples, sampleTime, maxVelocity_, maxAcceleration_, send)) {
     RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 1000, "%s", message.c_str());
-    refLast_ = refLast;
-    outPos_ = outPos;
-    outVel_ = outVel;
     return false;
   }
 
@@ -747,78 +748,46 @@ bool JointPositionController::queueSegment(const JointSample & target, double du
   return true;
 }
 
-void JointPositionController::limitAcceleration(std::vector<std::vector<double>> & samples)
-{
-  const double h = cycleTime_ * sampleCycles_;
-  const double tau = 5.0 * h;
-  for (auto & sample : samples) {
-    for (size_t i = 0; i < sample.size(); ++i) {
-      const double ref = sample[i];
-      const double vRef = (ref - refLast_[i]) / h;
-      const double e = refLast_[i] - outPos_[i];
-      refLast_[i] = ref;
-      const double a = maxAcceleration_[i];
-      if (a <= 0.0) {
-        outPos_[i] = ref;
-        outVel_[i] = vRef;
-        continue;
-      }
-      const double corr = std::copysign(
-        std::min(std::fabs(e) / tau, std::sqrt(2.0 * a * std::fabs(e))), e);
-      double bound = std::sqrt(vRef * vRef + 2.0 * a * std::fabs(e));
-      if (maxVelocity_[i] > 0.0) {
-        bound = std::min(bound, maxVelocity_[i]);  // catch-up never exceeds the joint limit
-      }
-      const double dv = std::clamp(
-        std::clamp(vRef + corr, -bound, bound) - outVel_[i], -a * h, a * h);
-      outVel_[i] += dv;
-      outPos_[i] += outVel_[i] * h;
-      sample[i] = outPos_[i];
-    }
-  }
-}
-
-bool JointPositionController::settled() const
-{
-  for (size_t i = 0; i < outPos_.size(); ++i) {
-    if (std::fabs(refLast_[i] - outPos_[i]) > 1e-6 || std::fabs(outVel_[i]) > 1e-5) {
-      return false;
-    }
-  }
-  return true;
-}
-
-// After the stop segment, holds the reference until the limited output has caught up.
-void JointPositionController::queueSettle()
-{
-  std::vector<std::vector<double>> samples(50, refLast_);
-  limitAcceleration(samples);
-  std::string message;
-  if (api_->addCommand(axes_, samples, static_cast<unsigned int>(sampleCycles_), message) !=
-    ErrorCode::None)
-  {
-    RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 1000, "%s", message.c_str());
-  }
-}
-
 void JointPositionController::queueStop()
 {
-  double T = 0.05;
-  for (const double v : last_.velocity) {
-    T = std::max(T, 2.0 * std::fabs(v) / stopDeceleration_);
+  unsigned int remainCount = 0;
+  unsigned int availableCount = 0;
+  if (!readBuffer(remainCount, availableCount)) {
+    stopStream("cyclic buffer not usable");
+    return;
+  }
+  if (remainCount == 0) {
+    stopStream("stream idle");  // the queue ran empty, so the axes already stand still
+    return;
   }
 
-  JointSample rest;
-  rest.position = last_.position;
-  rest.velocity.assign(axes_.size(), 0.0);
-  rest.acceleration.assign(axes_.size(), 0.0);
-  for (size_t i = 0; i < axes_.size(); ++i) {
-    rest.position[i] += 0.5 * last_.velocity[i] * T;
-  }
-
-  queueSegment(rest, T);
+  stop_ = limiter_.planStop(stopDeceleration_);
+  stopSent_ = 0;
   streaming_ = false;
   draining_ = true;
+  feedStop(remainCount, availableCount);
+}
+
+// A failed write is retried by the watchdog for as long as commands are still queued.
+void JointPositionController::feedStop(unsigned int remainCount, unsigned int availableCount)
+{
+  const double h = cycleTime_ * sampleCycles_;
+  const size_t count = StopSegment::pieceSize(remainCount, availableCount, h);
+  if (count == 0) {
+    return;
+  }
+
+  auto samples = stop_.sample(stopSent_, count, h);
+  std::string message;
+  const auto send = [&](const std::vector<std::vector<double>> & limited) {
+      return api_->addCommand(
+        axes_, limited, static_cast<unsigned int>(sampleCycles_), message) == ErrorCode::None;
+    };
+  if (!limiter_.limitAndSend(samples, h, maxVelocity_, maxAcceleration_, send)) {
+    RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 1000, "%s", message.c_str());
+    return;
+  }
+  stopSent_ += count;
 }
 
 bool JointPositionController::readPoint(
@@ -835,6 +804,14 @@ bool JointPositionController::readPoint(
     return false;
   }
 
+  std::vector<size_t> indices;
+  std::string message;
+  if (!mapJointNames(traj.joint_names, indexByName_, indices, message)) {
+    RCLCPP_WARN_THROTTLE(
+      this->get_logger(), *this->get_clock(), 1000, "Dropped trajectory: %s", message.c_str());
+    return false;
+  }
+
   const bool hasVelocity = pt.velocities.size() == count;
   const bool hasAcceleration = pt.accelerations.size() == count;
 
@@ -843,15 +820,7 @@ bool JointPositionController::readPoint(
   sample.acceleration.assign(count, 0.0);
 
   for (size_t j = 0; j < count; ++j) {
-    const auto it = indexByName_.find(traj.joint_names[j]);
-    if (it == indexByName_.end()) {
-      RCLCPP_WARN_THROTTLE(
-        this->get_logger(), *this->get_clock(), 1000,
-        "Dropped trajectory: joint '%s' is not in joint_name", traj.joint_names[j].c_str());
-      return false;
-    }
-
-    const size_t i = it->second;
+    const size_t i = indices[j];
     sample.position[i] = pt.positions[j];
     sample.velocity[i] = hasVelocity ? pt.velocities[j] : 0.0;
     sample.acceleration[i] = hasAcceleration ? pt.accelerations[j] : 0.0;
@@ -905,26 +874,23 @@ void JointPositionController::watchdogCallback()
     return;
   }
 
-  std::string message;
   unsigned int remainCount = 0;
   unsigned int availableCount = 0;
-  CyclicBufferState::T state = CyclicBufferState::Stopped;
-  if (api_->getCyclicBufferStatus(axes_, remainCount, availableCount, state, message) !=
-    ErrorCode::None)
-  {
-    stopStream(message.c_str());
+  if (!readBuffer(remainCount, availableCount)) {
+    stopStream("cyclic buffer not usable");
     return;
   }
 
-  if (!settled()) {
-    if (remainCount < 100) {
-      queueSettle();
-    }
-    return;
-  }
-
+  const bool finished =
+    static_cast<double>(stopSent_) * cycleTime_ * sampleCycles_ >= stop_.duration &&
+    limiter_.settled();
   if (remainCount == 0) {
+    if (!finished) {
+      RCLCPP_ERROR(this->get_logger(), "Cyclic buffer ran empty before the stop was finished");
+    }
     stopStream("stream idle");
+  } else if (!finished) {
+    feedStop(remainCount, availableCount);
   }
 }
 

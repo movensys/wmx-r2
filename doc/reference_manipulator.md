@@ -119,18 +119,18 @@ sizes the WMX spline buffer allocated at `configure` (channel `kSplineChannel` =
 | Parameter | Type | Default | Unit | Description |
 |---|---|---|---|---|
 | `joint_axes` | int[] | `[]` | – | WMX3 axis index per joint. |
-| `joint_name` | string[] | `[j1..j6]` | – | Name→axis map for the incoming `joint_names`; pairs positionally with `joint_axes`. An unknown name or a joint count mismatch drops the message (throttled warn). |
+| `joint_name` | string[] | `[j1..j6]` | – | Name→axis map for the incoming `joint_names`; pairs positionally with `joint_axes`. An unknown name, a repeated name or a joint count mismatch drops the message (throttled warn). |
 | `joint_position_topic` | string | `/joint_position_topic/no_param` | – | Streamed trajectory input from MoveIt Servo (e.g. `/movensys_manipulator_arm_controller/joint_trajectory`). |
-| `buffer_cycles` | int | `2048` | commands | `OpenCyclicBuffer` capacity. |
+| `buffer_cycles` | int | `4096` | commands | `OpenCyclicBuffer` capacity. |
 | `cycle_time` | double | `0.001` | s | Engine cycle. Used only when the engine does not report one; a mismatch with the engine warns and the engine's value wins. |
 | `sample_cycles` | int | `1` | engine cycles | `intervalCycles` of each queued command. |
 | `publish_period` | double | `0.025` | s | Servo `publish_period`. Wall-clock length of each segment. |
 | `lead_time` | double | `0.025` | s | Hold queued at stream start and the buffer depth the stream is steered to. |
-| `stream_timeout` | double | `0.1` | s | No new point for this long ends the stream with a stop segment. |
+| `stream_timeout` | double | `0.1` | s | No new point for this long ends the stream with a stop segment, planned from the limited command: distance it still lags behind Servo is dropped, not caught up. The stop is queued about 0.1 s ahead, so a new point during the stop replaces the rest of it within about 0.15 s. If the buffer fails or runs empty, the stream is closed and the axes stop at once. |
 | `stop_deceleration` | double | `2.0` | rad/s² | Sets the stop segment length, `T = max(0.05, 2·|v|/stop_deceleration)`. |
 | `interpolation` | string | `cubic` | – | `cubic` (position, velocity), `quintic` (adds acceleration; needs a Servo smoother that publishes it) or `linear`. |
-| `max_velocity` | double[] | `[2.0]` | rad/s | Per-joint speed cap on the streamed command, in `joint_name` order; one value applies to all joints, `0` disables. The command never runs faster than this, including while it catches up after `max_acceleration` made it lag. |
-| `max_acceleration` | double[] | `[2.0]` | rad/s² | Per-joint limit on the streamed command, in `joint_name` order; one value applies to all joints, `0` disables. Within the limit Servo's motion passes unchanged; beyond it the command lags and catches up without overshoot. |
+| `max_velocity` | double[] | `[2.0]` | rad/s | Per-joint speed cap on the streamed command, in `joint_name` order; one value applies to all joints, `0` disables. The command never runs faster than this, including while it catches up after `max_acceleration` made it lag. A wrong number of values, or a negative or non-finite value, fails `configure`. |
+| `max_acceleration` | double[] | `[2.0]` | rad/s² | Per-joint limit on the streamed command, in `joint_name` order; one value applies to all joints, `0` disables this limit only (`max_velocity` still applies). Within the limit Servo's motion passes unchanged; beyond it the command lags and catches up without overshoot. A wrong number of values, or a negative or non-finite value, fails `configure`. |
 
 ### D. `gripper_controller`
 
@@ -149,7 +149,7 @@ sizes the WMX spline buffer allocated at `configure` (channel `kSplineChannel` =
 | `/movensys_manipulator_arm_controller/follow_joint_trajectory` | action server | `control_msgs/FollowJointTrajectory` | action default | per goal | Name from `joint_trajectory_action`. Goals are rejected while the node is inactive or another goal still runs after a 200 ms wait; accepted goals are `ACCEPT_AND_EXECUTE`d on a detached thread. The server only exists while the node is `active`, so an inactive node has no server to call at all. |
 | `/movensys_manipulator_arm_controller/joint_trajectory` | sub | `trajectory_msgs/JointTrajectory` | default, depth 1 | producer | Name from `joint_position_topic`. Only the **last point** of each message is used — this is a streaming target, not a queued trajectory. |
 | `/moveit2_trajectory/execution_active` | pub (JTC) / sub (JPC) | `std_msgs/Bool` | **transient_local**, depth 1 | on change | Arbitration latch: `true` for the duration of a planned goal. Latched so a controller that joins late sees the current state. |
-| `/joint_position_controller/stream_active` | pub (JPC) / sub (JTC) | `std_msgs/Bool` | **transient_local**, depth 1 | on change | `true` while JPC owns the axes (stream open or draining). JTC waits for `false` before starting a goal. |
+| `/joint_position_controller/stream_active` | pub (JPC) | `std_msgs/Bool` | **transient_local**, depth 1 | on change | `true` while JPC owns the axes (stream open or draining). Status only: JTC does not wait for it. |
 | `/servo_node/delta_joint_cmds` | pub (JTC) | `control_msgs/JointJog` | default, depth 10 | on goal exit | Zero-velocity jog for the goal's joint names, published on *every* exit path (success, abort, cancel) so MoveIt Servo does not resume with a stale delta. Hardcoded, not a parameter. |
 | `/joint_states` | pub | `sensor_msgs/JointState` | default, depth 1 | `joint_feedback_rate` | Name from `encoder_joint_topic`. `name` = `joint_name` + `gripper_joint_name`; `position`/`velocity` = `actualPos`/`actualVelocity`; no `effort`. Header stamped from the node clock. |
 | `/isaacsim/joint_command` | pub | `sensor_msgs/JointState` | default, depth 1 | `joint_feedback_rate` | Same content, **zero header stamp** (published before stamping). |
@@ -279,16 +279,15 @@ controller. `wmx/axes/stop` is never blocked, and the servo/config services stay
 the broadcaster needs `set_servo_on` to activate. See `reference_general_nodes.md`.
 
 **Planned vs. streamed arbitration.** Both motion controllers can command the same
-axes, so they interlock over `/moveit2_trajectory/execution_active` and
-`/joint_position_controller/stream_active`:
+axes. A planned goal always has priority: `joint_position_controller` yields to it over
+`/moveit2_trajectory/execution_active`, never the other way round:
 
 1. A `FollowJointTrajectory` goal publishes `true` on `execution_active` on entry.
 2. `joint_position_controller` aborts and closes an open stream, then drops every
    incoming streamed trajectory while it holds.
-3. `joint_position_controller` publishes a latched `stream_active`: `true` from stream
-   open until the stream has drained and closed, `false` otherwise. Before starting
-   its spline, the trajectory controller waits up to 1 s for `stream_active: false`
-   and every axis `opState == Idle`, else aborts the goal with `INVALID_GOAL`.
+3. Before starting its spline, the trajectory controller waits up to 1 s for WMX to
+   report every axis `opState == Idle`, else aborts the goal with `INVALID_GOAL`. It
+   does not read `/joint_position_controller/stream_active`, which is status only.
 4. Neither controller starts motion unless every one of its axes reports
    `opState == Idle` in WMX (a running spline or an open cyclic buffer is not idle).
    A rejected stream start is retried on the next servo message.
@@ -311,7 +310,8 @@ A servo stream in flight is aborted, not decelerated, when a planned goal starts
    final point less than 1 ms after its predecessor.
 4. Wait for the axes to be free (see arbitration above), then
    `StartCSplinePos(buffer 0, ...)`; a WMX error aborts the goal with
-   `result.error_code` set to the raw WMX code.
+   `result.error_code` set to the raw WMX code. A cancel or deactivation during
+   the wait ends the goal without starting the motion.
 5. Poll every 10 ms until `inPos` is set on every `joint_axes` entry, then
    `succeed`. A cancel request issues `Stop` + `Wait` and reports `canceled`;
    deactivation mid-goal issues `Stop` and aborts with `INVALID_GOAL`.
@@ -404,7 +404,7 @@ joint_position_controller:
     joint_axes: [0, 1, 2, 3, 4, 5]
     joint_name: ["joint1", "joint2", "joint3", "joint4", "joint5", "joint6"]
     joint_position_topic: /movensys_manipulator_arm_controller/joint_trajectory
-    buffer_cycles: 2048
+    buffer_cycles: 4096
     cycle_time: 0.001
     sample_cycles: 1
     publish_period: 0.025
