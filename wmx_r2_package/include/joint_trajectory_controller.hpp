@@ -46,6 +46,9 @@ public:
   int setAxisSelection(const std::vector<int64_t> & axes, std::string & message);
   int getInPos(bool & inPos, std::string & message);
   int getIdle(bool & idle, std::string & message);
+  int getAtPosition(
+    const std::vector<double> & position, double tolerance, bool & atPosition,
+    std::string & message);
   int stop(std::string & message);
 
   size_t axisCount() const {return axisCount_;}
@@ -108,8 +111,10 @@ private:
   void waitForGoalToFinish();
   bool finishIfStopped(
     const std::shared_ptr<GoalHandleFJT> & goalHandle, bool motionStarted);
-  bool waitForAxesFree(
-    const std::shared_ptr<GoalHandleFJT> & goalHandle, std::string & message);
+  int startWhenAxesFree(
+    const std::shared_ptr<GoalHandleFJT> & goalHandle,
+    const std::vector<std::vector<double>> & positions, const std::vector<double> & timesMs,
+    std::string & message);
 
   void setRosParameter();
 
