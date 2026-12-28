@@ -566,6 +566,17 @@ bool JointPositionController::startStream()
   double cycleTimeMs = 0.0;
 
   if (draining_) {
+    unsigned int remainCount = 0;
+    unsigned int availableCount = 0;
+    if (!readBuffer(remainCount, availableCount) || remainCount == 0) {
+      stopStream("restarting");  // the next message opens a new stream
+      return false;
+    }
+    // Replaces the rest of the stop: continues from the last queued command.
+    limiter_.dropLag();
+    last_.position = limiter_.outPos;
+    last_.velocity = limiter_.outVel;
+    last_.acceleration.assign(axes_.size(), 0.0);
     draining_ = false;
     streaming_ = true;
     return true;
@@ -630,11 +641,10 @@ void JointPositionController::stopStream(const char * reason)
   RCLCPP_INFO(this->get_logger(), "Servo stream stopped: %s", reason);
 }
 
-bool JointPositionController::queueSegment(const JointSample & target, double duration)
+bool JointPositionController::readBuffer(
+  unsigned int & remainCount, unsigned int & availableCount)
 {
   std::string message;
-  unsigned int remainCount = 0;
-  unsigned int availableCount = 0;
   CyclicBufferState::T state = CyclicBufferState::Stopped;
 
   if (api_->getCyclicBufferStatus(axes_, remainCount, availableCount, state, message) !=
@@ -649,6 +659,17 @@ bool JointPositionController::queueSegment(const JointSample & target, double du
   {
     RCLCPP_ERROR(this->get_logger(), "Cyclic buffer in state %s", stateToString(state));
     stopStream(stateToString(state));
+    return false;
+  }
+  return true;
+}
+
+bool JointPositionController::queueSegment(const JointSample & target, double duration)
+{
+  std::string message;
+  unsigned int remainCount = 0;
+  unsigned int availableCount = 0;
+  if (!readBuffer(remainCount, availableCount)) {
     return false;
   }
 
@@ -727,49 +748,46 @@ bool JointPositionController::queueSegment(const JointSample & target, double du
   return true;
 }
 
-// After the stop segment, holds the reference until the limited output has caught up.
-void JointPositionController::queueSettle()
+void JointPositionController::queueStop()
 {
-  std::vector<std::vector<double>> samples(50, limiter_.refLast);
+  unsigned int remainCount = 0;
+  unsigned int availableCount = 0;
+  if (!readBuffer(remainCount, availableCount)) {
+    stopStream("cyclic buffer not usable");
+    return;
+  }
+  if (remainCount == 0) {
+    stopStream("stream idle");  // the queue ran empty, so the axes already stand still
+    return;
+  }
+
+  stop_ = limiter_.planStop(stopDeceleration_);
+  stopSent_ = 0;
+  streaming_ = false;
+  draining_ = true;
+  feedStop(remainCount, availableCount);
+}
+
+// A failed write is retried by the watchdog for as long as commands are still queued.
+void JointPositionController::feedStop(unsigned int remainCount, unsigned int availableCount)
+{
+  const double h = cycleTime_ * sampleCycles_;
+  const size_t count = StopSegment::pieceSize(remainCount, availableCount, h);
+  if (count == 0) {
+    return;
+  }
+
+  auto samples = stop_.sample(stopSent_, count, h);
   std::string message;
   const auto send = [&](const std::vector<std::vector<double>> & limited) {
       return api_->addCommand(
         axes_, limited, static_cast<unsigned int>(sampleCycles_), message) == ErrorCode::None;
     };
-  if (!limiter_.limitAndSend(
-      samples, cycleTime_ * sampleCycles_, maxVelocity_, maxAcceleration_, send))
-  {
+  if (!limiter_.limitAndSend(samples, h, maxVelocity_, maxAcceleration_, send)) {
     RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 1000, "%s", message.c_str());
-  }
-}
-
-void JointPositionController::queueStop()
-{
-  std::string message;
-  unsigned int remainCount = 0;
-  unsigned int availableCount = 0;
-  CyclicBufferState::T state = CyclicBufferState::Stopped;
-  const bool held = api_->getCyclicBufferStatus(
-    axes_, remainCount, availableCount, state, message) == ErrorCode::None && remainCount == 0;
-
-  const StopSegment stop = limiter_.planStop(held, stopDeceleration_);
-  last_.position = stop.position;
-  last_.velocity = stop.velocity;
-  last_.acceleration.assign(axes_.size(), 0.0);
-
-  JointSample rest;
-  rest.position = stop.rest;
-  rest.velocity.assign(axes_.size(), 0.0);
-  rest.acceleration.assign(axes_.size(), 0.0);
-
-  if (!queueSegment(rest, stop.duration)) {
-    RCLCPP_ERROR(
-      this->get_logger(), "Stop segment of %.2f s not queued, aborting the stream", stop.duration);
-    stopStream("stop segment not queued");
     return;
   }
-  streaming_ = false;
-  draining_ = true;
+  stopSent_ += count;
 }
 
 bool JointPositionController::readPoint(
@@ -856,26 +874,23 @@ void JointPositionController::watchdogCallback()
     return;
   }
 
-  std::string message;
   unsigned int remainCount = 0;
   unsigned int availableCount = 0;
-  CyclicBufferState::T state = CyclicBufferState::Stopped;
-  if (api_->getCyclicBufferStatus(axes_, remainCount, availableCount, state, message) !=
-    ErrorCode::None)
-  {
-    stopStream(message.c_str());
+  if (!readBuffer(remainCount, availableCount)) {
+    stopStream("cyclic buffer not usable");
     return;
   }
 
-  if (!limiter_.settled()) {
-    if (remainCount < 100) {
-      queueSettle();
-    }
-    return;
-  }
-
+  const bool finished =
+    static_cast<double>(stopSent_) * cycleTime_ * sampleCycles_ >= stop_.duration &&
+    limiter_.settled();
   if (remainCount == 0) {
+    if (!finished) {
+      RCLCPP_ERROR(this->get_logger(), "Cyclic buffer ran empty before the stop was finished");
+    }
     stopStream("stream idle");
+  } else if (!finished) {
+    feedStop(remainCount, availableCount);
   }
 }
 

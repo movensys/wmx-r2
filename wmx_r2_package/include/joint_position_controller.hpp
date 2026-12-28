@@ -29,10 +29,32 @@
 
 struct StopSegment
 {
+  static constexpr double kPiece = 0.05;
+  static constexpr double kDepth = 0.1;
+
   std::vector<double> position;
   std::vector<double> velocity;
-  std::vector<double> rest;
-  double duration;
+  double duration = 0.0;
+
+  std::vector<std::vector<double>> sample(size_t sent, size_t count, double h) const
+  {
+    std::vector<std::vector<double>> samples(count, position);
+    for (size_t k = 0; k < count; ++k) {
+      const double t = std::min(static_cast<double>(sent + k + 1) * h, duration);
+      for (size_t i = 0; i < position.size(); ++i) {
+        samples[k][i] += velocity[i] * t * (1.0 - 0.5 * t / duration);
+      }
+    }
+    return samples;
+  }
+
+  static size_t pieceSize(size_t remaining, size_t available, double h)
+  {
+    if (static_cast<double>(remaining) * h >= kDepth) {
+      return 0;
+    }
+    return std::min(available, static_cast<size_t>(std::ceil(kPiece / h)));
+  }
 };
 
 struct StreamLimiter
@@ -48,19 +70,14 @@ struct StreamLimiter
     outVel.assign(position.size(), 0.0);
   }
 
-  StopSegment planStop(bool held, double deceleration)
-  {
-    refLast = outPos;
-    if (held) {
-      outVel.assign(outPos.size(), 0.0);
-    }
+  void dropLag() {refLast = outPos;}
 
-    StopSegment stop{outPos, outVel, outPos, 0.05};
+  StopSegment planStop(double deceleration)
+  {
+    dropLag();
+    StopSegment stop{outPos, outVel, 0.05};
     for (const double v : outVel) {
       stop.duration = std::max(stop.duration, 2.0 * std::fabs(v) / deceleration);
-    }
-    for (size_t i = 0; i < outPos.size(); ++i) {
-      stop.rest[i] += 0.5 * outVel[i] * stop.duration;
     }
     return stop;
   }
@@ -269,6 +286,8 @@ private:
   bool draining_ = false;
   JointSample last_;
   StreamLimiter limiter_;
+  StopSegment stop_;
+  size_t stopSent_ = 0;
   std::chrono::steady_clock::time_point lastReceived_;
 
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr execActiveSub_;
@@ -282,8 +301,9 @@ private:
   bool startStream();
   void stopStream(const char * reason);
   bool queueSegment(const JointSample & target, double duration);
-  void queueSettle();
+  bool readBuffer(unsigned int & remainCount, unsigned int & availableCount);
   void queueStop();
+  void feedStop(unsigned int remainCount, unsigned int availableCount);
 
   bool readPoint(
     const trajectory_msgs::msg::JointTrajectory & traj, size_t index, JointSample & sample);
