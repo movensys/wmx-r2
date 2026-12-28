@@ -332,7 +332,7 @@ void JointPositionController::setRosParameter()
     "joint_name", {"j1", "j2", "j3", "j4", "j5", "j6"});
   jointPositionTopic_ = this->declare_parameter<std::string>(
     "joint_position_topic", "/joint_position_topic/no_param");
-  bufferCycles_ = this->declare_parameter<int>("buffer_cycles", 2048);
+  bufferCycles_ = this->declare_parameter<int>("buffer_cycles", 4096);
   cycleTime_ = this->declare_parameter<double>("cycle_time", 0.001);
   sampleCycles_ = this->declare_parameter<int>("sample_cycles", 1);
   publishPeriod_ = this->declare_parameter<double>("publish_period", 0.025);
@@ -346,8 +346,8 @@ void JointPositionController::setRosParameter()
     "max_acceleration", std::vector<double>{2.0});
 
   if (bufferCycles_ < 64) {
-    RCLCPP_WARN(this->get_logger(), "buffer_cycles %d too small, using 2048", bufferCycles_);
-    bufferCycles_ = 2048;
+    RCLCPP_WARN(this->get_logger(), "buffer_cycles %d too small, using 4096", bufferCycles_);
+    bufferCycles_ = 4096;
   }
   if (!std::isfinite(cycleTime_) || cycleTime_ <= 0.0) {
     RCLCPP_WARN(this->get_logger(), "cycle_time %f invalid, using 0.001", cycleTime_);

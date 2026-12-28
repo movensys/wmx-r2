@@ -23,7 +23,7 @@ joint_position_controller:
     joint_axes: [0, 1, 2, 3, 4, 5]
     joint_name: ["joint1", "joint2", "joint3", "joint4", "joint5", "joint6"]
     joint_position_topic: /movensys_manipulator_arm_controller/joint_trajectory
-    buffer_cycles: 2048
+    buffer_cycles: 4096
     cycle_time: 0.001
     sample_cycles: 1
     publish_period: 0.025

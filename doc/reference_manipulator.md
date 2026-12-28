@@ -121,7 +121,7 @@ sizes the WMX spline buffer allocated at `configure` (channel `kSplineChannel` =
 | `joint_axes` | int[] | `[]` | – | WMX3 axis index per joint. |
 | `joint_name` | string[] | `[j1..j6]` | – | Name→axis map for the incoming `joint_names`; pairs positionally with `joint_axes`. An unknown name, a repeated name or a joint count mismatch drops the message (throttled warn). |
 | `joint_position_topic` | string | `/joint_position_topic/no_param` | – | Streamed trajectory input from MoveIt Servo (e.g. `/movensys_manipulator_arm_controller/joint_trajectory`). |
-| `buffer_cycles` | int | `2048` | commands | `OpenCyclicBuffer` capacity. |
+| `buffer_cycles` | int | `4096` | commands | `OpenCyclicBuffer` capacity. |
 | `cycle_time` | double | `0.001` | s | Engine cycle. Used only when the engine does not report one; a mismatch with the engine warns and the engine's value wins. |
 | `sample_cycles` | int | `1` | engine cycles | `intervalCycles` of each queued command. |
 | `publish_period` | double | `0.025` | s | Servo `publish_period`. Wall-clock length of each segment. |
@@ -404,7 +404,7 @@ joint_position_controller:
     joint_axes: [0, 1, 2, 3, 4, 5]
     joint_name: ["joint1", "joint2", "joint3", "joint4", "joint5", "joint6"]
     joint_position_topic: /movensys_manipulator_arm_controller/joint_trajectory
-    buffer_cycles: 2048
+    buffer_cycles: 4096
     cycle_time: 0.001
     sample_cycles: 1
     publish_period: 0.025
