@@ -602,9 +602,7 @@ bool JointPositionController::startStream()
   last_.position = posCmd;
   last_.velocity.assign(axes_.size(), 0.0);
   last_.acceleration.assign(axes_.size(), 0.0);
-  refLast_ = posCmd;
-  outPos_ = posCmd;
-  outVel_.assign(axes_.size(), 0.0);
+  limiter_.reset(posCmd);
 
   const auto holdCount = static_cast<size_t>(
     std::ceil(leadTime_ / (cycleTime_ * sampleCycles_)));
@@ -728,18 +726,14 @@ bool JointPositionController::queueSegment(const JointSample & target, double du
     }
   }
 
-  const auto refLast = refLast_;
-  const auto outPos = outPos_;
-  const auto outVel = outVel_;
-  limitAcceleration(samples);
+  const StreamLimiter before = limiter_;
+  limiter_.limit(samples, sampleTime, maxVelocity_, maxAcceleration_);
 
   if (api_->addCommand(axes_, samples, static_cast<unsigned int>(sampleCycles_), message) !=
     ErrorCode::None)
   {
     RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 1000, "%s", message.c_str());
-    refLast_ = refLast;
-    outPos_ = outPos;
-    outVel_ = outVel;
+    limiter_ = before;
     return false;
   }
 
@@ -747,59 +741,11 @@ bool JointPositionController::queueSegment(const JointSample & target, double du
   return true;
 }
 
-void JointPositionController::limitAcceleration(std::vector<std::vector<double>> & samples)
-{
-  const double h = cycleTime_ * sampleCycles_;
-  const double tau = 5.0 * h;
-  for (auto & sample : samples) {
-    for (size_t i = 0; i < sample.size(); ++i) {
-      const double ref = sample[i];
-      const double vRef = (ref - refLast_[i]) / h;
-      const double e = refLast_[i] - outPos_[i];
-      refLast_[i] = ref;
-      const double a = maxAcceleration_[i];
-      if (a <= 0.0) {
-        const double v = (ref - outPos_[i]) / h;
-        if (maxVelocity_[i] > 0.0 && std::fabs(v) > maxVelocity_[i]) {
-          outVel_[i] = std::copysign(maxVelocity_[i], v);
-          outPos_[i] += outVel_[i] * h;
-        } else {
-          outVel_[i] = v;
-          outPos_[i] = ref;
-        }
-        sample[i] = outPos_[i];
-        continue;
-      }
-      const double corr = std::copysign(
-        std::min(std::fabs(e) / tau, std::sqrt(2.0 * a * std::fabs(e))), e);
-      double bound = std::sqrt(vRef * vRef + 2.0 * a * std::fabs(e));
-      if (maxVelocity_[i] > 0.0) {
-        bound = std::min(bound, maxVelocity_[i]);  // catch-up never exceeds the joint limit
-      }
-      const double dv = std::clamp(
-        std::clamp(vRef + corr, -bound, bound) - outVel_[i], -a * h, a * h);
-      outVel_[i] += dv;
-      outPos_[i] += outVel_[i] * h;
-      sample[i] = outPos_[i];
-    }
-  }
-}
-
-bool JointPositionController::settled() const
-{
-  for (size_t i = 0; i < outPos_.size(); ++i) {
-    if (std::fabs(refLast_[i] - outPos_[i]) > 1e-6 || std::fabs(outVel_[i]) > 1e-5) {
-      return false;
-    }
-  }
-  return true;
-}
-
 // After the stop segment, holds the reference until the limited output has caught up.
 void JointPositionController::queueSettle()
 {
-  std::vector<std::vector<double>> samples(50, refLast_);
-  limitAcceleration(samples);
+  std::vector<std::vector<double>> samples(50, limiter_.refLast);
+  limiter_.limit(samples, cycleTime_ * sampleCycles_, maxVelocity_, maxAcceleration_);
   std::string message;
   if (api_->addCommand(axes_, samples, static_cast<unsigned int>(sampleCycles_), message) !=
     ErrorCode::None)
@@ -810,20 +756,24 @@ void JointPositionController::queueSettle()
 
 void JointPositionController::queueStop()
 {
-  double T = 0.05;
-  for (const double v : last_.velocity) {
-    T = std::max(T, 2.0 * std::fabs(v) / stopDeceleration_);
-  }
+  std::string message;
+  unsigned int remainCount = 0;
+  unsigned int availableCount = 0;
+  CyclicBufferState::T state = CyclicBufferState::Stopped;
+  const bool held = api_->getCyclicBufferStatus(
+    axes_, remainCount, availableCount, state, message) == ErrorCode::None && remainCount == 0;
+
+  const StopSegment stop = limiter_.planStop(held, stopDeceleration_);
+  last_.position = stop.position;
+  last_.velocity = stop.velocity;
+  last_.acceleration.assign(axes_.size(), 0.0);
 
   JointSample rest;
-  rest.position = last_.position;
+  rest.position = stop.rest;
   rest.velocity.assign(axes_.size(), 0.0);
   rest.acceleration.assign(axes_.size(), 0.0);
-  for (size_t i = 0; i < axes_.size(); ++i) {
-    rest.position[i] += 0.5 * last_.velocity[i] * T;
-  }
 
-  queueSegment(rest, T);
+  queueSegment(rest, stop.duration);
   streaming_ = false;
   draining_ = true;
 }
@@ -923,7 +873,7 @@ void JointPositionController::watchdogCallback()
     return;
   }
 
-  if (!settled()) {
+  if (!limiter_.settled()) {
     if (remainCount < 100) {
       queueSettle();
     }

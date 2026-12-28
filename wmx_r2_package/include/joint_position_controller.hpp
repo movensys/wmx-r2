@@ -4,8 +4,11 @@
 #ifndef JOINT_POSITION_CONTROLLER_HPP_
 #define JOINT_POSITION_CONTROLLER_HPP_
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <cstddef>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -23,6 +26,94 @@
 #include "WMX3Api.h"
 #include "CoreMotionApi.h"
 #include "CyclicBufferApi.h"
+
+struct StopSegment
+{
+  std::vector<double> position;
+  std::vector<double> velocity;
+  std::vector<double> rest;
+  double duration;
+};
+
+struct StreamLimiter
+{
+  std::vector<double> refLast;
+  std::vector<double> outPos;
+  std::vector<double> outVel;
+
+  void reset(const std::vector<double> & position)
+  {
+    refLast = position;
+    outPos = position;
+    outVel.assign(position.size(), 0.0);
+  }
+
+  StopSegment planStop(bool held, double deceleration)
+  {
+    refLast = outPos;
+    if (held) {
+      outVel.assign(outPos.size(), 0.0);
+    }
+
+    StopSegment stop{outPos, outVel, outPos, 0.05};
+    for (const double v : outVel) {
+      stop.duration = std::max(stop.duration, 2.0 * std::fabs(v) / deceleration);
+    }
+    for (size_t i = 0; i < outPos.size(); ++i) {
+      stop.rest[i] += 0.5 * outVel[i] * stop.duration;
+    }
+    return stop;
+  }
+
+  bool settled() const
+  {
+    for (size_t i = 0; i < outPos.size(); ++i) {
+      if (std::fabs(refLast[i] - outPos[i]) > 1e-6 || std::fabs(outVel[i]) > 1e-5) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void limit(
+    std::vector<std::vector<double>> & samples, double h,
+    const std::vector<double> & maxVelocity, const std::vector<double> & maxAcceleration)
+  {
+    const double tau = 5.0 * h;
+    for (auto & sample : samples) {
+      for (size_t i = 0; i < sample.size(); ++i) {
+        const double ref = sample[i];
+        const double vRef = (ref - refLast[i]) / h;
+        const double e = refLast[i] - outPos[i];
+        refLast[i] = ref;
+        const double a = maxAcceleration[i];
+        if (a <= 0.0) {
+          const double v = (ref - outPos[i]) / h;
+          if (maxVelocity[i] > 0.0 && std::fabs(v) > maxVelocity[i]) {
+            outVel[i] = std::copysign(maxVelocity[i], v);
+            outPos[i] += outVel[i] * h;
+          } else {
+            outVel[i] = v;
+            outPos[i] = ref;
+          }
+          sample[i] = outPos[i];
+          continue;
+        }
+        const double corr = std::copysign(
+          std::min(std::fabs(e) / tau, std::sqrt(2.0 * a * std::fabs(e))), e);
+        double bound = std::sqrt(vRef * vRef + 2.0 * a * std::fabs(e));
+        if (maxVelocity[i] > 0.0) {
+          bound = std::min(bound, maxVelocity[i]);  // catch-up never exceeds the joint limit
+        }
+        const double dv = std::clamp(
+          std::clamp(vRef + corr, -bound, bound) - outVel[i], -a * h, a * h);
+        outVel[i] += dv;
+        outPos[i] += outVel[i] * h;
+        sample[i] = outPos[i];
+      }
+    }
+  }
+};
 
 class JointPositionControllerApi
 {
@@ -117,9 +208,7 @@ private:
   bool streaming_ = false;
   bool draining_ = false;
   JointSample last_;
-  std::vector<double> refLast_;
-  std::vector<double> outPos_;
-  std::vector<double> outVel_;
+  StreamLimiter limiter_;
   std::chrono::steady_clock::time_point lastReceived_;
 
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr execActiveSub_;
@@ -133,8 +222,6 @@ private:
   bool startStream();
   void stopStream(const char * reason);
   bool queueSegment(const JointSample & target, double duration);
-  void limitAcceleration(std::vector<std::vector<double>> & samples);
-  bool settled() const;
   void queueSettle();
   void queueStop();
 
