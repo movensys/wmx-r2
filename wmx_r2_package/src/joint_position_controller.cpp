@@ -792,6 +792,14 @@ bool JointPositionController::readPoint(
     return false;
   }
 
+  std::vector<size_t> indices;
+  std::string message;
+  if (!mapJointNames(traj.joint_names, indexByName_, indices, message)) {
+    RCLCPP_WARN_THROTTLE(
+      this->get_logger(), *this->get_clock(), 1000, "Dropped trajectory: %s", message.c_str());
+    return false;
+  }
+
   const bool hasVelocity = pt.velocities.size() == count;
   const bool hasAcceleration = pt.accelerations.size() == count;
 
@@ -800,15 +808,7 @@ bool JointPositionController::readPoint(
   sample.acceleration.assign(count, 0.0);
 
   for (size_t j = 0; j < count; ++j) {
-    const auto it = indexByName_.find(traj.joint_names[j]);
-    if (it == indexByName_.end()) {
-      RCLCPP_WARN_THROTTLE(
-        this->get_logger(), *this->get_clock(), 1000,
-        "Dropped trajectory: joint '%s' is not in joint_name", traj.joint_names[j].c_str());
-      return false;
-    }
-
-    const size_t i = it->second;
+    const size_t i = indices[j];
     sample.position[i] = pt.positions[j];
     sample.velocity[i] = hasVelocity ? pt.velocities[j] : 0.0;
     sample.acceleration[i] = hasAcceleration ? pt.accelerations[j] : 0.0;

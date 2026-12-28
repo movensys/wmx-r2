@@ -150,6 +150,11 @@ if(BUILD_TESTING)
     rclcpp rclcpp_lifecycle std_msgs trajectory_msgs)
   target_include_directories(test_stream_limiter PRIVATE include ${WMX3_SDK_PATH}/include)
 
+  ament_add_gtest(test_joint_names test/test_joint_names.cpp)
+  ament_target_dependencies(test_joint_names
+    rclcpp rclcpp_lifecycle std_msgs trajectory_msgs)
+  target_include_directories(test_joint_names PRIVATE include ${WMX3_SDK_PATH}/include)
+
   find_package(ament_cmake_pytest REQUIRED)
   find_package(launch_testing_ament_cmake REQUIRED)
 

@@ -115,6 +115,28 @@ struct StreamLimiter
   }
 };
 
+inline bool mapJointNames(
+  const std::vector<std::string> & names, const std::map<std::string, size_t> & indexByName,
+  std::vector<size_t> & indices, std::string & message)
+{
+  std::vector<bool> filled(names.size(), false);
+  indices.assign(names.size(), 0);
+  for (size_t j = 0; j < names.size(); ++j) {
+    const auto it = indexByName.find(names[j]);
+    if (it == indexByName.end() || it->second >= names.size()) {
+      message = "joint '" + names[j] + "' is not in joint_name";
+      return false;
+    }
+    if (filled[it->second]) {
+      message = "joint '" + names[j] + "' is named more than once";
+      return false;
+    }
+    filled[it->second] = true;
+    indices[j] = it->second;
+  }
+  return true;
+}
+
 class JointPositionControllerApi
 {
 public:
