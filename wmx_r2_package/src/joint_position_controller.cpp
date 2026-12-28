@@ -726,14 +726,12 @@ bool JointPositionController::queueSegment(const JointSample & target, double du
     }
   }
 
-  const StreamLimiter before = limiter_;
-  limiter_.limit(samples, sampleTime, maxVelocity_, maxAcceleration_);
-
-  if (api_->addCommand(axes_, samples, static_cast<unsigned int>(sampleCycles_), message) !=
-    ErrorCode::None)
-  {
+  const auto send = [&](const std::vector<std::vector<double>> & limited) {
+      return api_->addCommand(
+        axes_, limited, static_cast<unsigned int>(sampleCycles_), message) == ErrorCode::None;
+    };
+  if (!limiter_.limitAndSend(samples, sampleTime, maxVelocity_, maxAcceleration_, send)) {
     RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 1000, "%s", message.c_str());
-    limiter_ = before;
     return false;
   }
 
@@ -745,10 +743,13 @@ bool JointPositionController::queueSegment(const JointSample & target, double du
 void JointPositionController::queueSettle()
 {
   std::vector<std::vector<double>> samples(50, limiter_.refLast);
-  limiter_.limit(samples, cycleTime_ * sampleCycles_, maxVelocity_, maxAcceleration_);
   std::string message;
-  if (api_->addCommand(axes_, samples, static_cast<unsigned int>(sampleCycles_), message) !=
-    ErrorCode::None)
+  const auto send = [&](const std::vector<std::vector<double>> & limited) {
+      return api_->addCommand(
+        axes_, limited, static_cast<unsigned int>(sampleCycles_), message) == ErrorCode::None;
+    };
+  if (!limiter_.limitAndSend(
+      samples, cycleTime_ * sampleCycles_, maxVelocity_, maxAcceleration_, send))
   {
     RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 1000, "%s", message.c_str());
   }
@@ -773,7 +774,12 @@ void JointPositionController::queueStop()
   rest.velocity.assign(axes_.size(), 0.0);
   rest.acceleration.assign(axes_.size(), 0.0);
 
-  queueSegment(rest, stop.duration);
+  if (!queueSegment(rest, stop.duration)) {
+    RCLCPP_ERROR(
+      this->get_logger(), "Stop segment of %.2f s not queued, aborting the stream", stop.duration);
+    stopStream("stop segment not queued");
+    return;
+  }
   streaming_ = false;
   draining_ = true;
 }

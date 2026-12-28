@@ -113,6 +113,23 @@ struct StreamLimiter
       }
     }
   }
+
+  // Limits `samples` and passes them to `send`. A failed send leaves the state unchanged,
+  // so that the next samples continue from the last position WMX received.
+  template<typename SendT>
+  bool limitAndSend(
+    std::vector<std::vector<double>> & samples, double h,
+    const std::vector<double> & maxVelocity, const std::vector<double> & maxAcceleration,
+    SendT && send)
+  {
+    const StreamLimiter before = *this;
+    limit(samples, h, maxVelocity, maxAcceleration);
+    if (!send(samples)) {
+      *this = before;
+      return false;
+    }
+    return true;
+  }
 };
 
 inline bool mapJointNames(

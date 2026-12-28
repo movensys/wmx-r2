@@ -77,6 +77,54 @@ TEST(StreamLimiter, StopsShortlyAfterSustainedSaturation)
   }
 }
 
+TEST(StreamLimiter, RetryAfterFailedSendContinuesFromLastSentPosition)
+{
+  for (const double maxAcceleration : {0.0, 1.0}) {
+    const std::vector<double> maxVel{kMaxVelocity};
+    const std::vector<double> maxAcc{maxAcceleration};
+    StreamLimiter limiter;
+    limiter.reset({0.0});
+
+    double lastSent = 0.0;
+    double largestStep = 0.0;
+    bool fail = false;
+    const auto send = [&](const std::vector<std::vector<double>> & samples) {
+        if (fail) {
+          return false;
+        }
+        for (const auto & sample : samples) {
+          largestStep = std::max(largestStep, std::fabs(sample[0] - lastSent));
+          lastSent = sample[0];
+        }
+        return true;
+      };
+    const auto settle = [&]() {
+        std::vector<std::vector<double>> samples(50, std::vector<double>{1.0});
+        return limiter.limitAndSend(samples, kCycle, maxVel, maxAcc, send);
+      };
+
+    ASSERT_TRUE(settle());
+    const StreamLimiter before = limiter;
+
+    fail = true;
+    for (int i = 0; i < 100; ++i) {
+      EXPECT_FALSE(settle());
+    }
+    EXPECT_EQ(limiter.refLast, before.refLast);
+    EXPECT_EQ(limiter.outPos, before.outPos);
+    EXPECT_EQ(limiter.outVel, before.outVel);
+    EXPECT_FALSE(limiter.settled());
+
+    fail = false;
+    for (int i = 0; i < 100; ++i) {
+      ASSERT_TRUE(settle());
+    }
+    EXPECT_LE(largestStep, kMaxVelocity * kCycle + 1e-9) << "max_acceleration " << maxAcceleration;
+    EXPECT_NEAR(lastSent, 1.0, 1e-6);
+    EXPECT_TRUE(limiter.settled());
+  }
+}
+
 TEST(StreamLimiter, DoesNotMoveAgainOnceTheQueueRanEmpty)
 {
   for (const double maxAcceleration : {0.0, 1.0}) {
